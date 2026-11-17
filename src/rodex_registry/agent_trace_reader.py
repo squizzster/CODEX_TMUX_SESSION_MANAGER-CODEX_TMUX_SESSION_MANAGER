@@ -162,10 +162,11 @@ events.source_record_ordinal, events.derived_event_ordinal,
 events.first_trace_publication_sequence, events.event_kind, events.event_time_utc,
 message_items.codex_item_id_signed_bigint_1,
 message_items.codex_item_id_signed_bigint_2,
-(SELECT item_aliases.codex_item_alias
+CASE WHEN message_items.id IS NOT NULL THEN (SELECT item_aliases.codex_item_alias
     FROM {RODEX_SESSIONS_CODEX_ITEM_ALIASES_TABLE} AS item_aliases
     WHERE item_aliases.rodex_sessions_codex_items_id = message_items.id
-    ORDER BY item_aliases.id LIMIT 1),
+      AND item_aliases.rodex_sessions_codex_threads_id = message_items.rodex_sessions_codex_threads_id
+    ORDER BY item_aliases.id LIMIT 1) END,
 message_items.item_public_id_signed_bigint_1,
 message_items.item_public_id_signed_bigint_2,
 messages.message_phase, messages.message_role,
@@ -179,10 +180,11 @@ tool_calls.tool_call_public_id_signed_bigint_2,
     ORDER BY aliases.id LIMIT 1),
 tool_items.codex_item_id_signed_bigint_1,
 tool_items.codex_item_id_signed_bigint_2,
-(SELECT item_aliases.codex_item_alias
+CASE WHEN tool_items.id IS NOT NULL THEN (SELECT item_aliases.codex_item_alias
     FROM {RODEX_SESSIONS_CODEX_ITEM_ALIASES_TABLE} AS item_aliases
     WHERE item_aliases.rodex_sessions_codex_items_id = tool_items.id
-    ORDER BY item_aliases.id LIMIT 1),
+      AND item_aliases.rodex_sessions_codex_threads_id = tool_items.rodex_sessions_codex_threads_id
+    ORDER BY item_aliases.id LIMIT 1) END,
 tool_items.item_public_id_signed_bigint_1,
 tool_items.item_public_id_signed_bigint_2,
 tool_names.tool_name, tools.tool_status,
@@ -190,10 +192,11 @@ tools.request_utf8_bytes, tools.response_utf8_bytes, tools.payload_capture_state
 tools.activity_kind,
 command_items.codex_item_id_signed_bigint_1,
 command_items.codex_item_id_signed_bigint_2,
-(SELECT item_aliases.codex_item_alias
+CASE WHEN command_items.id IS NOT NULL THEN (SELECT item_aliases.codex_item_alias
     FROM {RODEX_SESSIONS_CODEX_ITEM_ALIASES_TABLE} AS item_aliases
     WHERE item_aliases.rodex_sessions_codex_items_id = command_items.id
-    ORDER BY item_aliases.id LIMIT 1),
+      AND item_aliases.rodex_sessions_codex_threads_id = command_items.rodex_sessions_codex_threads_id
+    ORDER BY item_aliases.id LIMIT 1) END,
 command_items.item_public_id_signed_bigint_1,
 command_items.item_public_id_signed_bigint_2,
 commands.command_argument_count, commands.working_directory,

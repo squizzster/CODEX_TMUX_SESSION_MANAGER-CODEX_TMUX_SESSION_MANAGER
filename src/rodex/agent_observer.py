@@ -59,6 +59,7 @@ from .terminal_presentation import render_observer_lines
 from .tmux_session_capability import TmuxRuntimeCapability
 
 OBSERVER_TRACE_PAGE_SIZE: Final = 500
+OBSERVER_CONTROL_BATCH_SIZE: Final = 64
 _RODEX_SESSION_ID_PATTERN: Final = re.compile(r"[0-9a-f]{16}")
 _TURN_REQUEST_KINDS: Final = {
     "collaboration.spawn_agent": "initial",
@@ -578,15 +579,17 @@ class AgentObserverCoordinator:
         if not isinstance(turn_id, str) or not turn_id:
             turn_id = None
         if method == CODEX_APP_SERVER.turn_started_method:
-            if turn_id is not None:
-                self._observer_state.start_agent_work(thread_id, turn_id)
+            if turn_id is not None and self._observer_state.start_agent_work(thread_id, turn_id):
                 self._publish_agent_work_started(thread_id)
             return
         inactive = method == CODEX_APP_SERVER.turn_completed_method
         if method == CODEX_APP_SERVER.thread_status_changed_method:
             status = params.get("status")
-            if isinstance(status, Mapping) and status.get("type") == "active":
-                self._observer_state.start_agent_work(thread_id)
+            if (
+                isinstance(status, Mapping)
+                and status.get("type") == "active"
+                and self._observer_state.start_agent_work(thread_id)
+            ):
                 self._publish_agent_work_started(thread_id)
             inactive = isinstance(status, Mapping) and status.get("type") in {"idle", "notLoaded", "systemError"}
         if inactive:
@@ -828,6 +831,10 @@ class AgentObserverView:
     @property
     def initial_lines(self) -> tuple[str, ...]:
         return tuple(self._initial_lines)
+
+    @property
+    def transport_epoch(self) -> int | None:
+        return self._observer_transport_epoch
 
     def accept_observer_state_snapshot(
         self,
@@ -1856,31 +1863,26 @@ def _observer_runtime_liveness(
         events.put({"schema": OBSERVER_SCHEMA, "kind": "runtime_closed"})
 
 
-def _read_and_render_available_trace(
+def _read_and_render_trace_page(
     view: AgentObserverView,
     rodex_sessions_id: int,
     database_path: Path,
     *,
     flush_terminal_events: bool,
     recover_unknown_targets: bool = False,
-) -> None:
+) -> bool:
+    """Render one page. Return True when another page may follow the cursor."""
     if not view.monitoring or not view.target_thread_ids:
-        return
-    while True:
-        snapshot = read_rodex_agent_trace(
-            rodex_sessions_id,
-            database_path,
-            after_event_id=view.after_event_id,
-            limit=OBSERVER_TRACE_PAGE_SIZE,
-        )
-        _print_lines(
-            view.accept_trace_snapshot(
-                snapshot,
-                recover_unknown_targets=recover_unknown_targets,
-            )
-        )
-        if len(snapshot.events) < OBSERVER_TRACE_PAGE_SIZE:
-            break
+        return False
+    snapshot = read_rodex_agent_trace(
+        rodex_sessions_id,
+        database_path,
+        after_event_id=view.after_event_id,
+        limit=OBSERVER_TRACE_PAGE_SIZE,
+    )
+    _print_lines(view.accept_trace_snapshot(snapshot, recover_unknown_targets=recover_unknown_targets))
+    if len(snapshot.events) == OBSERVER_TRACE_PAGE_SIZE:
+        return True
     evidence = read_rodex_agent_observer_turn_evidence(
         rodex_sessions_id,
         view.target_turn_keys,
@@ -1889,10 +1891,104 @@ def _read_and_render_available_trace(
     _print_lines(view.accept_turn_evidence(evidence))
     if flush_terminal_events:
         _print_lines(view.flush_pending_terminal_events())
+    return False
 
 
 def _print_lines(lines: tuple[str, ...] | list[str]) -> None:
     render_observer_lines(lines)
+
+
+def _run_observer_view(
+    view: AgentObserverView, rodex_sessions_id: int, database_path: Path, events: queue.Queue[dict[str, object]]
+) -> int:
+    """Serve live controls between durable pages, blocking on the queue once caught up."""
+    last_transport_overflow_count = 0
+    trace_pending = True
+    publication: tuple[int, bool] | None = None
+    recover_unknown_targets = False
+    while True:
+        batch = [] if trace_pending else [events.get()]
+        while len(batch) < OBSERVER_CONTROL_BATCH_SIZE:
+            try:
+                batch.append(events.get_nowait())
+            except queue.Empty:
+                break
+        if any(event.get("kind") == "runtime_closed" for event in batch):
+            return 0
+        snapshots = [event for event in batch if event.get("kind") == "observer_state_snapshot"]
+        latest_snapshot = max(
+            snapshots,
+            key=lambda event: (
+                event.get("epoch")
+                if isinstance(event.get("epoch"), int) and not isinstance(event.get("epoch"), bool)
+                else -1,
+                event.get("revision")
+                if isinstance(event.get("revision"), int) and not isinstance(event.get("revision"), bool)
+                else -1,
+            ),
+            default=None,
+        )
+        semantic_events = [event for event in batch if event.get("kind") != "observer_state_snapshot"]
+        if latest_snapshot is not None:
+            previous_epoch = view.transport_epoch
+            changes = view.accept_observer_state_snapshot(latest_snapshot)
+            if previous_epoch != view.transport_epoch:
+                publication = None
+                recover_unknown_targets = False
+                last_transport_overflow_count = 0
+            semantic_events = [
+                *changes,
+                *semantic_events,
+            ]
+            overflow = latest_snapshot.get("overflow")
+            dropped_event_count = overflow.get("dropped_event_count") if isinstance(overflow, Mapping) else None
+            if (
+                isinstance(dropped_event_count, int)
+                and not isinstance(dropped_event_count, bool)
+                and dropped_event_count > last_transport_overflow_count
+            ):
+                last_transport_overflow_count = dropped_event_count
+                recover_unknown_targets = True
+                trace_pending = True
+        for event in semantic_events:
+            kind = event.get("kind")
+            if kind == "display_message" and event.get("schema") == OBSERVER_SCHEMA:
+                text = event.get("text")
+                if isinstance(text, str):
+                    _print_lines([_plain_terminal_text(text)])
+            elif kind == "app_server_subagent_activity":
+                _print_lines(view.accept_app_server_event(event))
+            elif kind == "app_server_collaboration_invocation":
+                _print_lines(view.accept_collaboration_invocation_event(event))
+            elif kind == "app_server_agent_message":
+                _print_lines(view.accept_agent_message_event(event))
+            elif kind == "root_request_context":
+                _print_lines(view.accept_root_request_context_event(event))
+            elif kind == "trace_published":
+                sequence = event.get("trace_publication_sequence")
+                caught_up = event.get("caught_up")
+                if (
+                    isinstance(sequence, int)
+                    and not isinstance(sequence, bool)
+                    and sequence > 0
+                    and isinstance(caught_up, bool)
+                ):
+                    if publication is None or (sequence, caught_up) > publication:
+                        publication = (sequence, caught_up)
+                    trace_pending = True
+        if trace_pending:
+            trace_pending = _read_and_render_trace_page(
+                view,
+                rodex_sessions_id,
+                database_path,
+                flush_terminal_events=publication is not None and publication[1],
+                recover_unknown_targets=recover_unknown_targets,
+            )
+            if not trace_pending:
+                if publication is not None:
+                    view.accept_trace_publication_wake(publication[0], caught_up=publication[1])
+                publication = None
+                recover_unknown_targets = False
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -1947,101 +2043,11 @@ def main(arguments: list[str] | None = None) -> int:
         name="rodex-agent-observer-liveness",
         daemon=True,
     )
-    last_transport_overflow_count = 0
     try:
         control_thread.start()
         liveness_thread.start()
         _print_lines([*view.header_lines(), "", *view.initial_lines])
-        _read_and_render_available_trace(
-            view,
-            namespace.rodex_sessions_id,
-            namespace.rodex_database,
-            flush_terminal_events=False,
-        )
-        while True:
-            batch = [events.get()]
-            while True:
-                try:
-                    batch.append(events.get_nowait())
-                except queue.Empty:
-                    break
-            if any(event.get("kind") == "runtime_closed" for event in batch):
-                return 0
-            snapshots = [event for event in batch if event.get("kind") == "observer_state_snapshot"]
-            latest_snapshot = max(
-                snapshots,
-                key=lambda event: (
-                    event.get("epoch")
-                    if isinstance(event.get("epoch"), int) and not isinstance(event.get("epoch"), bool)
-                    else -1,
-                    event.get("revision")
-                    if isinstance(event.get("revision"), int) and not isinstance(event.get("revision"), bool)
-                    else -1,
-                ),
-                default=None,
-            )
-            semantic_events = [event for event in batch if event.get("kind") != "observer_state_snapshot"]
-            transport_overflowed = False
-            if latest_snapshot is not None:
-                semantic_events = [
-                    *view.accept_observer_state_snapshot(latest_snapshot),
-                    *semantic_events,
-                ]
-                overflow = latest_snapshot.get("overflow")
-                dropped_event_count = overflow.get("dropped_event_count") if isinstance(overflow, Mapping) else None
-                if (
-                    isinstance(dropped_event_count, int)
-                    and not isinstance(dropped_event_count, bool)
-                    and dropped_event_count > last_transport_overflow_count
-                ):
-                    last_transport_overflow_count = dropped_event_count
-                    transport_overflowed = True
-            trace_publications: list[tuple[int, bool]] = []
-            for event in semantic_events:
-                kind = event.get("kind")
-                if kind == "display_message" and event.get("schema") == OBSERVER_SCHEMA:
-                    text = event.get("text")
-                    if isinstance(text, str):
-                        _print_lines([_plain_terminal_text(text)])
-                elif kind == "app_server_subagent_activity":
-                    _print_lines(view.accept_app_server_event(event))
-                elif kind == "app_server_collaboration_invocation":
-                    _print_lines(view.accept_collaboration_invocation_event(event))
-                elif kind == "app_server_agent_message":
-                    _print_lines(view.accept_agent_message_event(event))
-                elif kind == "root_request_context":
-                    _print_lines(view.accept_root_request_context_event(event))
-                elif kind == "trace_published":
-                    sequence = event.get("trace_publication_sequence")
-                    caught_up = event.get("caught_up")
-                    if (
-                        isinstance(sequence, int)
-                        and not isinstance(sequence, bool)
-                        and sequence > 0
-                        and isinstance(caught_up, bool)
-                    ):
-                        trace_publications.append((sequence, caught_up))
-            if not trace_publications:
-                if transport_overflowed:
-                    _read_and_render_available_trace(
-                        view,
-                        namespace.rodex_sessions_id,
-                        namespace.rodex_database,
-                        flush_terminal_events=False,
-                        recover_unknown_targets=True,
-                    )
-                continue
-            trace_publication_sequence, caught_up = max(trace_publications)
-            _read_and_render_available_trace(
-                view,
-                namespace.rodex_sessions_id,
-                namespace.rodex_database,
-                flush_terminal_events=caught_up,
-            )
-            view.accept_trace_publication_wake(
-                trace_publication_sequence,
-                caught_up=caught_up,
-            )
+        return _run_observer_view(view, namespace.rodex_sessions_id, namespace.rodex_database, events)
     finally:
         stop.set()
         endpoint.close()

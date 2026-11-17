@@ -14,7 +14,9 @@ from rodex.errors import RodexLaunchError
 from rodex_registry import (
     RodexRuntimeId,
     RodexSessionStatisticsConflictError,
+    audit_rodex_database_integrity,
     create_a_rodex_session,
+    initialise_rodex_database,
     read_rodex_agent_trace,
     read_rodex_agent_trace_cursor,
     record_a_rodex_session_runtime_resume,
@@ -141,6 +143,57 @@ def test_trace_cursor_is_empty_then_tracks_the_latest_public_event(tmp_path: Pat
     snapshot = read_rodex_agent_trace(1, database)
 
     assert read_rodex_agent_trace_cursor(1, database) == uuid.UUID(snapshot.events[-1]["event_id"])
+
+
+@pytest.mark.parametrize("upgrade_route", ["bootstrap", "writer"])
+def test_existing_catalog_gains_indexed_item_alias_reads_without_rewriting_history(tmp_path, upgrade_route):
+    from rodex_registry.agent_trace_reader import _TRACE_EVENT_SELECT
+    from rodex_registry.schema import RODEX_SESSIONS_CODEX_ITEM_ALIASES_ITEM_INDEX, require_current_rodex_schema
+
+    database = tmp_path / "rodex.sqlite3"
+    create_a_rodex_session(database, codex_session_id=THREAD_ID)
+    publication = RodexAgentTracePublication(
+        None,
+        "test-v1",
+        "2026-08-26T12:00:00Z",
+        "complete",
+        (
+            RodexAgentTraceEvent(
+                THREAD_ID,
+                None,
+                1,
+                0,
+                "tool_call",
+                None,
+                TraceToolCall("alias-1", "call-1", "functions.exec", None, 12, 0, "rollout_reference", "request"),
+            ),
+        ),
+    )
+    _publish_trace(database, publication)
+    with sqlite3.connect(database) as connection:
+        connection.execute(f"DROP INDEX {RODEX_SESSIONS_CODEX_ITEM_ALIASES_ITEM_INDEX}")
+    audit_rodex_database_integrity(database)
+    original = read_rodex_agent_trace(1, database)
+    assert original.events[0]["detail"]["item_alias"] == "alias-1"
+
+    if upgrade_route == "bootstrap":
+        initialise_rodex_database(database)
+    else:
+        with open_rodex_transaction(database) as connection:
+            require_current_rodex_schema(connection)
+
+    with sqlite3.connect(database) as connection:
+        plan = connection.execute(
+            "EXPLAIN QUERY PLAN "
+            + _TRACE_EVENT_SELECT
+            + " WHERE events.rodex_sessions_id = ? AND events.id > ? ORDER BY events.id LIMIT ?",
+            (1, 0, 500),
+        )
+        alias_lookups = [row[-1] for row in plan if "item_aliases" in row[-1]]
+    assert len(alias_lookups) == 3
+    assert all("SEARCH" in detail and RODEX_SESSIONS_CODEX_ITEM_ALIASES_ITEM_INDEX in detail for detail in alias_lookups)
+    assert read_rodex_agent_trace(1, database) == original
+    audit_rodex_database_integrity(database)
 
 
 def test_stateful_trace_links_later_item_batches_to_the_accepted_turn() -> None:

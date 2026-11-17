@@ -1283,3 +1283,39 @@ def test_unregistered_codex_session_id_becomes_persisted_identity(tmp_path: Path
         codex_session_id=CODEX_SESSION_ID,
     )
     assert created.rodex_session_id == candidate
+
+
+def test_checkpoint_publication_seeks_one_source_in_the_existing_index(tmp_path, monkeypatch):
+    database = tmp_path / "rodex.sqlite3"
+    create_a_rodex_session(database, codex_session_id=CODEX_SESSION_ID)
+    _publish(database, tmp_path)
+    statements = []
+    connect = sqlite3.connect
+
+    def traced_connect(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", traced_connect)
+    _publish(database, tmp_path, based_on=1)
+    updates = {
+        statement
+        for statement in statements
+        if statement.startswith("UPDATE rodex_sessions_analytics_worker_thread_checkpoints ")
+    }
+    assert len(updates) == 1
+    with connect(database) as connection:
+        plan = [row[-1] for row in connection.execute("EXPLAIN QUERY PLAN " + updates.pop())]
+    assert any(
+        "SEARCH" in step
+        and all(
+            column + "=?" in step
+            for column in (
+                "rodex_sessions_id",
+                "rodex_sessions_analytics_workers_id",
+                "rodex_sessions_codex_rollout_sources_id",
+            )
+        )
+        for step in plan
+    ), plan

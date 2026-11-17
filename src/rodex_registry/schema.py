@@ -138,6 +138,7 @@ RODEX_SESSIONS_CODEX_ITEMS_SESSION_ID_UNIQUE_INDEX: Final = "rodex_sessions_code
 RODEX_SESSIONS_CODEX_ITEMS_SESSION_SCOPE_ID_UNIQUE_INDEX: Final = "rodex_sessions_codex_items_session_scope_id_unique"
 RODEX_SESSIONS_CODEX_ITEMS_IMMUTABLE_TRIGGER: Final = "rodex_sessions_codex_items_immutable"
 RODEX_SESSIONS_CODEX_ITEM_ALIASES_TABLE: Final = "rodex_sessions_codex_item_aliases"
+RODEX_SESSIONS_CODEX_ITEM_ALIASES_ITEM_INDEX: Final = "rodex_sessions_codex_item_aliases_item"
 RODEX_SESSIONS_CODEX_ITEM_ALIASES_IDENTITY_UNIQUE_INDEX: Final = "rodex_sessions_codex_item_aliases_identity_unique"
 RODEX_SESSIONS_CODEX_TOOL_CALLS_TABLE: Final = "rodex_sessions_codex_tool_calls"
 RODEX_SESSIONS_CODEX_TOOL_CALLS_PUBLIC_ID_UNIQUE_INDEX: Final = "rodex_sessions_codex_tool_calls_public_id_unique"
@@ -1332,6 +1333,10 @@ CREATE TABLE IF NOT EXISTS {RODEX_SESSIONS_CODEX_ITEM_ALIASES_TABLE} (
             (rodex_sessions_id, rodex_sessions_codex_activity_scopes_id, id)
 )
 """
+_CREATE_CODEX_ITEM_ALIASES_ITEM_INDEX = f"""
+CREATE INDEX IF NOT EXISTS {RODEX_SESSIONS_CODEX_ITEM_ALIASES_ITEM_INDEX}
+ON {RODEX_SESSIONS_CODEX_ITEM_ALIASES_TABLE} (rodex_sessions_codex_items_id)
+"""
 _CREATE_CODEX_ITEM_ALIASES_IDENTITY_UNIQUE_INDEX = f"""
 CREATE UNIQUE INDEX IF NOT EXISTS
     {RODEX_SESSIONS_CODEX_ITEM_ALIASES_IDENTITY_UNIQUE_INDEX}
@@ -1975,7 +1980,7 @@ def _bootstrap_or_audit_rodex_database(
             transaction = open_rodex_read_transaction(path)
         else:
             try:
-                if _database_has_current_schema_generation(path):
+                if _database_has_current_schema_and_indexes(path):
                     return path
             except (RodexDatabaseNotFoundError, RodexDatabaseNotInitializedError):
                 pass
@@ -1988,6 +1993,7 @@ def _bootstrap_or_audit_rodex_database(
     with transaction as raw_connection:
         connection = _CatalogAuditConnection(raw_connection) if full_audit else raw_connection
         if not full_audit and _connection_has_current_schema_generation(connection):
+            connection.execute(_CREATE_CODEX_ITEM_ALIASES_ITEM_INDEX)
             return path
         _require_or_create_current_schema_generation(connection)
         connection.execute(_CREATE_REGISTRIES_TABLE)
@@ -2517,6 +2523,9 @@ def _bootstrap_or_audit_rodex_database(
         )
         connection.execute(_CREATE_CODEX_ITEM_ALIASES_TABLE)
         _verify_codex_item_aliases_table(connection)
+        # Earlier generation-22 catalogs can be audited read-only before their first updated writer.
+        if not full_audit or _has_item_alias_index(connection):
+            connection.execute(_CREATE_CODEX_ITEM_ALIASES_ITEM_INDEX)
         connection.execute(_CREATE_CODEX_ITEM_ALIASES_IDENTITY_UNIQUE_INDEX)
         _verify_unique_index(
             connection,
@@ -2994,10 +3003,20 @@ class _CatalogAuditConnection:
             raise RodexSessionError(f"Rodex database integrity audit found unexpected schema objects: {unexpected!r}")
 
 
-def _database_has_current_schema_generation(path: Path) -> bool:
-    """Check only the version fence used by the steady-state bootstrap path."""
+def _has_item_alias_index(connection: sqlite3.Connection) -> bool:
+    return (
+        connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
+            (RODEX_SESSIONS_CODEX_ITEM_ALIASES_ITEM_INDEX,),
+        ).fetchone()
+        is not None
+    )
+
+
+def _database_has_current_schema_and_indexes(path: Path) -> bool:
+    """Check the generation and the additive index before opening a writer."""
     with open_rodex_read_transaction(path) as connection:
-        return _connection_has_current_schema_generation(connection)
+        return _connection_has_current_schema_generation(connection) and _has_item_alias_index(connection)
 
 
 def _connection_has_current_schema_generation(
@@ -3026,6 +3045,7 @@ def require_current_rodex_schema(connection: sqlite3.Connection) -> None:
     """Fence one mutation and bootstrap only empty marker-less storage in-place."""
     require_active_rodex_transaction(connection)
     if _connection_has_current_schema_generation(connection):
+        connection.execute(_CREATE_CODEX_ITEM_ALIASES_ITEM_INDEX)
         return
     _bootstrap_or_audit_rodex_database(
         None,

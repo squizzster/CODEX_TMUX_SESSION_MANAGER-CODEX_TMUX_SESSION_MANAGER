@@ -589,9 +589,9 @@ def publish_rodex_session_statistics(
                 f"UPDATE {RODEX_SESSIONS_ANALYTICS_WORKER_THREAD_CHECKPOINTS_TABLE} "
                 "SET analyzed_size_bytes = ?, analyzed_mtime_ns = ?, "
                 "analyzed_prefix_sha256 = ?, verified_at_utc = ? "
-                "WHERE rodex_sessions_analytics_workers_id = ? "
+                "WHERE rodex_sessions_id = ? AND rodex_sessions_analytics_workers_id = ? "
                 "AND rodex_sessions_codex_rollout_sources_id = ?",
-                (*checkpoint_values, worker_id, int(rollout_row[0])),
+                (*checkpoint_values, session_id, worker_id, int(rollout_row[0])),
             )
             if updated.rowcount == 0:
                 connection.execute(
@@ -954,9 +954,9 @@ def read_rodex_analytics_checkpoint(
             f"LEFT JOIN {RODEX_SESSIONS_CODEX_ROLLOUT_SOURCES_TABLE} AS rollouts "
             "ON rollouts.rodex_sessions_codex_threads_id = sources.id "
             f"LEFT JOIN {RODEX_SESSIONS_ANALYTICS_WORKER_THREAD_CHECKPOINTS_TABLE} "
-            "AS checkpoints ON checkpoints.rodex_sessions_analytics_workers_id = "
-            "workers.id AND checkpoints.rodex_sessions_codex_rollout_sources_id = "
-            "rollouts.id "
+            "AS checkpoints ON checkpoints.rodex_sessions_id = workers.rodex_sessions_id "
+            "AND checkpoints.rodex_sessions_analytics_workers_id = workers.id "
+            "AND checkpoints.rodex_sessions_codex_rollout_sources_id = rollouts.id "
             "WHERE sessions.id = ? ORDER BY sources.id",
             (session_id, session_id),
         ).fetchall()
@@ -1224,19 +1224,19 @@ def read_rodex_session_codex_thread_summaries(
             f"FROM {RODEX_SESSIONS_STATISTICS_TURN_NAMED_COUNTS_TABLE} AS counts "
             f"JOIN {RODEX_SESSIONS_CODEX_TURNS_TABLE} AS turns "
             "ON turns.id = counts.rodex_sessions_codex_turns_id "
-            "WHERE turns.rodex_sessions_id = ? "
+            f"WHERE turns.rodex_sessions_codex_threads_id IN ({active_placeholders}) "
             "GROUP BY turns.rodex_sessions_codex_threads_id, "
             "counts.count_kind, counts.count_name "
             "ORDER BY turns.rodex_sessions_codex_threads_id, "
             "counts.count_kind, counts.count_name",
-            (session_id,),
+            active_source_ids,
         ).fetchall()
         spawned_subagent_rows = connection.execute(
             "SELECT spawns.parent_rodex_sessions_codex_threads_id, COUNT(*) "
             f"FROM {RODEX_SESSIONS_SUBAGENT_SPAWNS_TABLE} AS spawns "
-            "WHERE spawns.rodex_sessions_id = ? "
+            f"WHERE spawns.parent_rodex_sessions_codex_threads_id IN ({active_placeholders}) "
             "GROUP BY spawns.parent_rodex_sessions_codex_threads_id",
-            (session_id,),
+            active_source_ids,
         ).fetchall()
     sources = {source.id: source for source in (_codex_thread_from_row(row) for row in source_rows)}
     counts_by_source: dict[int, list[tuple[object, ...]]] = {}

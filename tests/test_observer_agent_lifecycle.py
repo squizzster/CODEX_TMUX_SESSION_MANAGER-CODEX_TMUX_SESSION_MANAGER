@@ -1,6 +1,7 @@
 """Agent work counts drive real coordinator/pane/pipeline adapters; tmux is test-owned fiction."""
 
 import json
+import queue
 import shlex
 import subprocess
 import uuid
@@ -13,7 +14,7 @@ from rodex.agent_observer import (
     AgentObserverCoordinator,
     AgentObserverView,
     _ObserverEventDispatcher,
-    _read_and_render_available_trace,
+    _read_and_render_trace_page,
 )
 from rodex.interaction_pipeline import InteractionOperation, SessionInteractionPipeline
 from rodex.observer_projection import project_agent_message_event
@@ -308,7 +309,7 @@ def test_reopened_view_starts_its_trace_read_after_old_agent_history(harness, mo
     monkeypatch.setattr(observer_module, "read_rodex_agent_trace", read_trace)
     monkeypatch.setattr(observer_module, "read_rodex_agent_observer_turn_evidence", lambda *_: ())
     monkeypatch.setattr(observer_module, "_print_lines", lines.extend)
-    _read_and_render_available_trace(view, 1, harness.controller._database_path, flush_terminal_events=False)
+    _read_and_render_trace_page(view, 1, harness.controller._database_path, flush_terminal_events=False)
     assert reads == [cursor] and view.after_event_id == current_id
     assert "Old request must not replay" not in "\n".join(lines)
     assert view._activity_items == {} and view.target_turn_keys == ((FIRST, "new-turn"),)
@@ -508,3 +509,79 @@ def test_host_close_cancels_queued_pane_retry(harness, close_retries):
     assert close_retries[0].cancelled
     close_retries[0].callback()
     assert len(rejected) == 1
+
+
+def test_trace_backlog_serves_live_message_and_close_between_pages(harness, monkeypatch):
+    harness.send(activity())
+    view = AgentObserverView(root_thread_id=uuid.UUID(ROOT), initial_event={})
+    controls = queue.Queue()
+    controls.put(harness.snapshots[-1])
+    controls.put({"kind": "trace_published", "trace_publication_sequence": 1, "caught_up": True})
+    seen = []
+    first_id = uuid.UUID(int=20)
+    second_id = uuid.UUID(int=21)
+
+    def read_page(_session, _database, *, after_event_id, limit):
+        assert limit == 1
+        if after_event_id is None:
+            controls.put({"schema": observer_module.OBSERVER_SCHEMA, "kind": "display_message", "text": "live"})
+            event_id = first_id
+        else:
+            assert after_event_id == first_id and "live" in seen
+            controls.put({"kind": "runtime_closed"})
+            event_id = second_id
+        return SimpleNamespace(events=({"event_id": str(event_id)},))
+
+    monkeypatch.setattr(observer_module, "OBSERVER_TRACE_PAGE_SIZE", 1)
+    monkeypatch.setattr(observer_module, "read_rodex_agent_trace", read_page)
+    monkeypatch.setattr(observer_module, "_print_lines", seen.extend)
+    assert observer_module._run_observer_view(view, 1, harness.controller._database_path, controls) == 0
+    assert view.after_event_id == second_id
+    assert view.monitoring
+
+
+def test_duplicate_native_active_notifications_do_no_database_work(harness, monkeypatch):
+    harness.send(activity())
+    starts = turn(method="turn/started")
+    harness.send(starts)
+    before = list(harness.snapshots)
+    monkeypatch.setattr(harness.controller, "_cursor_reader", lambda *_: pytest.fail("duplicate cursor read"))
+    harness.send(starts)
+    harness.send({"method": "thread/status/changed", "params": {"threadId": FIRST, "status": {"type": "active"}}})
+    assert harness.snapshots == before
+
+
+def test_trace_pages_acknowledge_latest_publication_at_end_then_block(harness, monkeypatch):
+    harness.send(activity())
+    view = AgentObserverView(root_thread_id=uuid.UUID(ROOT), initial_event={})
+    acknowledged = []
+
+    class Controls(queue.Queue):
+        def get(self, block=True, timeout=None):
+            if block:
+                assert acknowledged == [(2, True)]
+                return {"kind": "runtime_closed"}
+            return super().get(block=False)
+
+    controls = Controls()
+    controls.put(harness.snapshots[-1])
+    controls.put({"kind": "trace_published", "trace_publication_sequence": 1, "caught_up": False})
+    first_id = uuid.UUID(int=20)
+
+    def read_page(_session, _database, *, after_event_id, limit):
+        if after_event_id is None:
+            controls.put({"kind": "trace_published", "trace_publication_sequence": 2, "caught_up": True})
+            return SimpleNamespace(events=({"event_id": str(first_id)},))
+        assert after_event_id == first_id and not acknowledged
+        return SimpleNamespace(events=())
+
+    flushed = []
+    monkeypatch.setattr(observer_module, "OBSERVER_TRACE_PAGE_SIZE", 1)
+    monkeypatch.setattr(observer_module, "read_rodex_agent_trace", read_page)
+    monkeypatch.setattr(observer_module, "read_rodex_agent_observer_turn_evidence", lambda *_: ())
+    monkeypatch.setattr(view, "flush_pending_terminal_events", lambda: flushed.append(True) or [])
+    monkeypatch.setattr(
+        view, "accept_trace_publication_wake", lambda seq, *, caught_up: acknowledged.append((seq, caught_up))
+    )
+    assert observer_module._run_observer_view(view, 1, harness.controller._database_path, controls) == 0
+    assert flushed == [True]

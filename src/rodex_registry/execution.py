@@ -126,10 +126,10 @@ def list_rodex_session_codex_rollout_sources(
             f"JOIN {RODEX_SESSIONS_ANALYTICS_WORKERS_TABLE} AS workers "
             "ON workers.rodex_sessions_id = memberships.rodex_sessions_id "
             f"JOIN {RODEX_SESSIONS_ANALYTICS_WORKER_THREAD_CHECKPOINTS_TABLE} "
-            "AS checkpoints ON checkpoints.rodex_sessions_analytics_workers_id = "
-            "workers.id AND checkpoints.rodex_sessions_codex_rollout_sources_id = "
-            "rollouts.id WHERE memberships.rodex_sessions_id = ? "
-            "ORDER BY memberships.id",
+            "AS checkpoints ON checkpoints.rodex_sessions_id = workers.rodex_sessions_id "
+            "AND checkpoints.rodex_sessions_analytics_workers_id = workers.id "
+            "AND checkpoints.rodex_sessions_codex_rollout_sources_id = rollouts.id "
+            "WHERE memberships.rodex_sessions_id = ? ORDER BY memberships.id",
             (session_id,),
         ).fetchall()
     return tuple(
@@ -195,9 +195,9 @@ def select_codex_threads_in_transaction(
         f"LEFT JOIN {RODEX_SESSIONS_ANALYTICS_WORKERS_TABLE} AS workers "
         "ON workers.rodex_sessions_id = sources.rodex_sessions_id "
         f"LEFT JOIN {RODEX_SESSIONS_ANALYTICS_WORKER_THREAD_CHECKPOINTS_TABLE} "
-        "AS checkpoints ON checkpoints.rodex_sessions_analytics_workers_id = "
-        "workers.id AND checkpoints.rodex_sessions_codex_rollout_sources_id = "
-        "rollouts.id ORDER BY sources.id",
+        "AS checkpoints ON checkpoints.rodex_sessions_id = workers.rodex_sessions_id "
+        "AND checkpoints.rodex_sessions_analytics_workers_id = workers.id "
+        "AND checkpoints.rodex_sessions_codex_rollout_sources_id = rollouts.id ORDER BY sources.id",
         (session_id,),
     ).fetchall()
     current = connection.execute(

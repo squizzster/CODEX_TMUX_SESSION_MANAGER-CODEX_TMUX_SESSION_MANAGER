@@ -284,9 +284,13 @@ def rebuild_normalization_in_transaction(
             continue
         checkpoint = connection.execute(
             "SELECT checkpoints.id "
-            f"FROM {catalog.RODEX_SESSIONS_ANALYTICS_WORKER_THREAD_CHECKPOINTS_TABLE} AS checkpoints "
-            f"JOIN {catalog.RODEX_SESSIONS_CODEX_ROLLOUT_SOURCES_TABLE} AS sources "
-            "ON sources.id = checkpoints.rodex_sessions_codex_rollout_sources_id "
+            f"FROM {catalog.RODEX_SESSIONS_CODEX_ROLLOUT_SOURCES_TABLE} AS sources "
+            f"JOIN {catalog.RODEX_SESSIONS_ANALYTICS_WORKERS_TABLE} AS workers "
+            "ON workers.rodex_sessions_id = sources.rodex_sessions_id "
+            f"JOIN {catalog.RODEX_SESSIONS_ANALYTICS_WORKER_THREAD_CHECKPOINTS_TABLE} AS checkpoints "
+            "ON checkpoints.rodex_sessions_id = workers.rodex_sessions_id "
+            "AND checkpoints.rodex_sessions_analytics_workers_id = workers.id "
+            "AND checkpoints.rodex_sessions_codex_rollout_sources_id = sources.id "
             "WHERE sources.rodex_sessions_codex_threads_id = ?",
             (membership_id,),
         ).fetchone()
@@ -315,8 +319,12 @@ def _verify_replayed_sources(
         f"SELECT sources.id, sources.rodex_sessions_codex_threads_id, sources.rollout_file_path, "
         "checkpoints.analyzed_size_bytes, checkpoints.analyzed_prefix_sha256 "
         f"FROM {catalog.RODEX_SESSIONS_CODEX_ROLLOUT_SOURCES_TABLE} AS sources "
+        f"JOIN {catalog.RODEX_SESSIONS_ANALYTICS_WORKERS_TABLE} AS workers "
+        "ON workers.rodex_sessions_id = sources.rodex_sessions_id "
         f"JOIN {catalog.RODEX_SESSIONS_ANALYTICS_WORKER_THREAD_CHECKPOINTS_TABLE} AS checkpoints "
-        "ON checkpoints.rodex_sessions_codex_rollout_sources_id = sources.id "
+        "ON checkpoints.rodex_sessions_id = workers.rodex_sessions_id "
+        "AND checkpoints.rodex_sessions_analytics_workers_id = workers.id "
+        "AND checkpoints.rodex_sessions_codex_rollout_sources_id = sources.id "
         "WHERE sources.rodex_sessions_id = ?",
         (session_id,),
     ).fetchall()

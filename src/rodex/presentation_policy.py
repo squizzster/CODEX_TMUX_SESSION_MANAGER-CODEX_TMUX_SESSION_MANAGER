@@ -11,8 +11,9 @@ from __future__ import annotations
 from collections import OrderedDict, deque
 from collections.abc import Callable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from functools import lru_cache
 from threading import RLock
 from typing import Final, Protocol, TypeAlias
 
@@ -196,6 +197,12 @@ class _AccumulatedItemText:
         return any(policy.admits(event) for event in self.selector_events)
 
 
+@dataclass(frozen=True, slots=True)
+class PresentationHistory:
+    thread_id: str
+    turns: tuple[tuple[str | None, list[object]], ...]
+
+
 class SessionPresentationPipeline:
     """Project every structured event once and derive one configured display view."""
 
@@ -293,7 +300,9 @@ class SessionPresentationPipeline:
             return
         with self._lock:
             if not isinstance(event.get("method"), str):
-                self._observe_correlated_response(event)
+                history = self._take_history(event)
+                if history is not None and self._hydrate(history):
+                    self._advance_revision()
                 return
             projected = self._project_event(event)
             if projected is None:
@@ -404,7 +413,7 @@ class SessionPresentationPipeline:
         if len(self._item_identities) > PRESENTATION_ITEM_IDENTITY_LIMIT:
             self._item_identities.popitem(last=False)
 
-    def _observe_correlated_response(self, response: Mapping[str, object]) -> None:
+    def _take_history(self, response: Mapping[str, object]) -> PresentationHistory | None:
         request_key = _request_key(response.get("id"))
         method = None if request_key is None else self._request_methods.pop(request_key, None)
         if method != CODEX_APP_SERVER.thread_read_method:
@@ -415,15 +424,25 @@ class SessionPresentationPipeline:
         turns = thread.get("turns") if isinstance(thread, Mapping) else None
         if thread_id is None or not isinstance(turns, list):
             return
+        bounded_turns = tuple(
+            (_bounded_optional_text(turn.get("id")), items[-PRESENTATION_HYDRATED_ITEM_LIMIT:])
+            for turn in turns[-PRESENTATION_HYDRATED_TURN_LIMIT:]
+            if isinstance(turn, Mapping) and isinstance(items := turn.get("items"), list)
+        )
+        return PresentationHistory(thread_id, bounded_turns)
+
+    def _hydrate(self, history: PresentationHistory, cancelled: Callable[[], bool] = lambda: False) -> bool:
+        if (
+            self._root_thread_id is None
+            and sum(len(items) for _, items in history.turns) > 2 * PRESENTATION_EVENT_HISTORY_LIMIT
+            and self._seed_history_tails(history, cancelled)
+        ):
+            return False
         changed = False
-        for turn in turns[-PRESENTATION_HYDRATED_TURN_LIMIT:]:
-            if not isinstance(turn, Mapping):
-                continue
-            turn_id = _bounded_optional_text(turn.get("id"))
-            items = turn.get("items")
-            if not isinstance(items, list):
-                continue
-            for item in items[-PRESENTATION_HYDRATED_ITEM_LIMIT:]:
+        for turn_id, items in history.turns:
+            if cancelled():
+                break
+            for item in items:
                 if not isinstance(item, Mapping):
                     continue
                 item_text = _event_text("item/completed", {}, item)
@@ -438,7 +457,7 @@ class SessionPresentationPipeline:
                     sequence=self._sequence,
                     method="item/completed",
                     kind=PresentationEventKind.ITEM,
-                    thread_id=thread_id,
+                    thread_id=history.thread_id,
                     turn_id=turn_id,
                     item_id=item_id,
                     item_type=item_type,
@@ -449,8 +468,94 @@ class SessionPresentationPipeline:
                 if self._completed_item_text_already_matches(projected):
                     continue
                 changed = self._retain_event(projected) or changed
-        if changed:
-            self._advance_revision()
+        return changed
+
+    def _seed_history_tails(self, history: PresentationHistory, cancelled: Callable[[], bool]) -> bool:
+        """Skip transient entries in a staged read of distinct completed items.
+
+        Duplicates or overlap with retained texts require the ordinary reducer's
+        deduplication, insertion order and field inheritance. Check before mutating.
+        """
+
+        @lru_cache(maxsize=PRESENTATION_ITEM_TEXT_HISTORY_LIMIT)
+        def admits(item_type: str, phase: str | None, status: str | None) -> bool:
+            # Hydrated items share method and kind. These are the remaining selector fields.
+            return self._admitted_by_any_semantic_policy(
+                ProtocolPresentationEvent(
+                    sequence=0,
+                    method="item/completed",
+                    kind=PresentationEventKind.ITEM,
+                    item_type=item_type,
+                    phase=phase,
+                    status=status,
+                )
+            )
+
+        seen = {item_id for thread, item_id in self._item_texts if thread == history.thread_id}
+        retained = []
+        admitted = 0
+        count = 0
+        tail = max(PRESENTATION_EVENT_HISTORY_LIMIT, PRESENTATION_ITEM_IDENTITY_LIMIT)
+        for turn_id, items in reversed(history.turns):
+            if cancelled():
+                return True
+            for item in reversed(items):
+                if not isinstance(item, dict) and not isinstance(item, Mapping):
+                    continue
+                text = item.get("text")
+                if not isinstance(text, str):
+                    continue
+                item_id = _bounded_optional_text(item.get("id"))
+                item_type = _bounded_optional_text(item.get("type"))
+                if item_id is None or item_type is None:
+                    continue
+                if item_id in seen:
+                    return False
+                seen.add(item_id)
+                count += 1
+                if count > tail and admitted >= PRESENTATION_ITEM_TEXT_HISTORY_LIMIT:
+                    continue
+                phase = _bounded_optional_text(item.get("phase"))
+                status = _bounded_optional_text(item.get("status"))
+                include_text = admitted < PRESENTATION_ITEM_TEXT_HISTORY_LIMIT and admits(item_type, phase, status)
+                if include_text:
+                    admitted += 1
+                if count <= tail or include_text:
+                    retained.append(
+                        ProtocolPresentationEvent(
+                            sequence=count,
+                            method="item/completed",
+                            kind=PresentationEventKind.ITEM,
+                            thread_id=history.thread_id,
+                            turn_id=turn_id,
+                            item_id=item_id,
+                            item_type=item_type,
+                            phase=phase,
+                            status=status,
+                            text=text[:PRESENTATION_TEXT_LIMIT_CHARS],
+                        )
+                    )
+        self._sequence += count
+        for event in reversed(retained):
+            self._retain_event(replace(event, sequence=self._sequence - event.sequence + 1))
+        return True
+
+    def _copy_for_history(self) -> SessionPresentationPipeline:
+        """Fork only bounded reducer state. Published events and strings are immutable."""
+        stage = SessionPresentationPipeline(tuple(self._policies.values()), initial_policy=self._selected_policy)
+        stage._sequence = self._sequence
+        stage._events = self._events.copy()
+        stage._item_identities = self._item_identities.copy()
+        stage._item_texts = OrderedDict(
+            (key, replace(item, selector_events=item.selector_events.copy())) for key, item in self._item_texts.items()
+        )
+        return stage
+
+    def _adopt_history(self, stage: SessionPresentationPipeline) -> None:
+        self._sequence = stage._sequence
+        self._events = stage._events
+        self._item_texts = stage._item_texts
+        self._item_identities = stage._item_identities
 
     def _completed_item_text_already_matches(self, event: ProtocolPresentationEvent) -> bool:
         if event.thread_id is None or event.item_id is None:

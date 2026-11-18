@@ -9,6 +9,8 @@ last-good projections rather than inventing successful results.
 [`SharedAnalyticsCoordinator`](../src/rodex/analytics.py) runs every runtime's
 `AnalyticsRolloutWorker.poll_once` on one daemon thread. Each worker retains separate
 source cursors, analyzer/trace state, event buffers, health, and retry deadlines.
+Each queued wake carries the method, thread identity and optional thread creation
+time. Tool-result bodies stay on the native stream.
 The [scheduler](../src/rodex/analytics_scheduler.py) fairly coalesces protocol activity
 until 0.5 seconds of quiet or five seconds of continuous work; overflow requests
 reconciliation, not an unbounded event queue.

@@ -70,7 +70,7 @@ from .interaction_pipeline import (
 )
 from .interaction_transport import publish_tui_notice, read_primary_thread_id
 from .pane_control import TmuxPaneController
-from .presentation_policy import PresentationPolicyInteractionAdapter, SessionPresentationPipeline
+from .presentation_policy import PresentationPolicyInteractionAdapter
 from .primary_connection_lifecycle import PrimaryConnectionLifecycleCoordinator
 from .process_contracts import AnalyticsRuntimeConfig, RuntimeServiceConfig
 from .process_environment import (
@@ -102,6 +102,7 @@ from .runtime_peer import (
     require_unix_peer_process,
     verified_runtime_connection,
 )
+from .runtime_presentation import RuntimePresentationPipeline
 from .runtime_upgrade import RetainedRuntimeUpgrade, retained_coordinator_interpreter
 from .server_overloaded_recovery import ServerOverloadedRecoveryController
 from .source_configuration import default_codex_sessions_root
@@ -2755,7 +2756,8 @@ def _run_runtime_service(
     context_threshold_steering: ContextThresholdSteeringController | None = None
     interaction_pipeline = SessionInteractionPipeline(input_text_hook=load_user_prompt_hook(environment=user_environment))
     prompt_expansion_display = PromptExpansionDisplay()
-    presentation_pipeline = SessionPresentationPipeline()
+    projection_guard = ProtocolProjectionGuard()
+    presentation_pipeline = RuntimePresentationPipeline(projection_guard)
     presentation_policy_interaction = PresentationPolicyInteractionAdapter(
         interaction_pipeline,
         presentation_pipeline,
@@ -2849,7 +2851,6 @@ def _run_runtime_service(
                 command_policy_status.inactive(policy_inactive_reason)
             else:
                 command_policy_status.active()
-            projection_guard = ProtocolProjectionGuard()
             agent_observer_controller = AgentObserverCoordinator(
                 tmux_binary,
                 tmux_runtime_capability,
@@ -2914,7 +2915,6 @@ def _run_runtime_service(
             protocol_event_tap = live_event_tap
             live_event_tap.start()
             primary_output_projections = [
-                ("presentation-output", presentation_pipeline.observe_protocol_output),
                 ("working-status", live_working_observer.observe_protocol_event),
             ]
             # These observers produce automatic model actions, not just pixels.
@@ -2928,9 +2928,15 @@ def _run_runtime_service(
                 projection_failure_resets["overload-recovery"] = server_overloaded_recovery.reset_after_disconnect
 
             def publish_primary_server_message(
-                _message: str | bytes,
+                message: str | bytes,
                 event: dict[str, Any] | None,
             ) -> None:
+                projection_guard.observe(
+                    "presentation-output",
+                    presentation_pipeline.observe_native_output,
+                    event,
+                    source_bytes=sys.getsizeof(message),
+                )
                 for participant_name, observe in primary_output_projections:
                     if not projection_guard.observe(participant_name, observe, event):
                         reset = projection_failure_resets.get(participant_name)
@@ -3210,6 +3216,7 @@ def _run_runtime_service(
                         input_presentation.close()
                 with suppress(Exception):
                     presentation_policy_interaction.close()
+                presentation_pipeline.close()
                 if server_overloaded_recovery is not None:
                     with suppress(Exception):
                         server_overloaded_recovery.close()

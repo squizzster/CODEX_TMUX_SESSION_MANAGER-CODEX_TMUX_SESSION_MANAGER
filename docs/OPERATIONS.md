@@ -118,6 +118,9 @@ Separate these costs before changing architecture:
   performs no periodic work.
 - [Analytics](ANALYTICS.md): one coordinator per daemon, burst batching, cold replay,
   append work, and failed-attempt recovery budgets. More sessions share that worker.
+- A burst of `pread64` calls from the agent pane warrants checking the open file and
+  the installed trace-reader build. Older builds could scan the SQLite item-alias
+  table repeatedly while displaying one page. Running sessions retain their build.
 - Optional observers, `_tail` clients, context followers, and status animations have
   their own work. Distinguish these from native Codex/App Server child CPU.
 

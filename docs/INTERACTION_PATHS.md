@@ -327,6 +327,14 @@ composites without feeding its own frames back into that native screen. Preserve
   deltas inherit the exact started item and `thread/read` uses request correlation.
   Keep hidden semantic history without rebuilding/waking an unused native-policy view;
   invalidate on selected item/event/selector eviction as well as new text.
+- Managed sessions restore correlated history on a worker. The gateway can keep
+  painting the last published view while later live events wait in wire order.
+  Distinct historical items only need the recent event and identity windows and
+  the latest policy-selected texts. Repeated item IDs use the ordered reducer.
+  When pending work exceeds 512 frames or an 8 MiB source-message budget, Rodex
+  shows the native terminal. A fresh root history restores the selected view.
+  Selecting a policy explicitly resumes the live view immediately.
+  [Runtime presentation](../src/rodex/runtime_presentation.py)
 
 Approval/unrecognized modal input stays native.
 [Operations](OPERATIONS.md#terminal-settings) owns available presentation choices.
@@ -417,7 +425,11 @@ prompt. Exact request/turn identity prevents old completion from clearing newer 
 Only relevant lifecycle events reconcile panes; unrelated deltas do not query tmux.
 Primary disconnect resets all participants even if one fails; only the observer reducer
 advances its observer epoch. The tap's separate source epoch fences subscriptions.
-Pane closure removes its tmux history, not the durable trace.
+Pane closure removes its tmux history, not the durable trace. Pane creation and
+retirement run on a worker that retains the latest complete snapshot. One indexed
+trace cursor covers overlapping agent work. A newly opened pane receives that
+cursor with its first snapshot and services live controls between SQL pages.
+Its private liveness subscription carries readiness and disconnect signals.
 
 Correlation requires the exact collaboration call ID: `spawn_agent` creates a thread
 and turn, `followup_task` another turn on that thread, `send_message` no new turn.

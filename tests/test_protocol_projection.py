@@ -191,8 +191,8 @@ def test_projection_guard_does_not_swallow_intentional_input_rejection(tmp_path)
 
 
 RUNTIME_PROJECTIONS = (
-    ("presentation-input", "SessionPresentationPipeline", "observe_protocol_input"),
-    ("presentation-output", "SessionPresentationPipeline", "observe_protocol_output"),
+    ("presentation-input", "RuntimePresentationPipeline", "observe_protocol_input"),
+    ("presentation-output", "RuntimePresentationPipeline", "observe_native_output"),
     ("context-steering", "ContextThresholdSteeringController", "observe_protocol_event"),
     ("context-status", "CodexContextStatusObserver", "observe_protocol_event"),
     ("working-status", "CodexWorkingStatusObserver", "observe_protocol_event"),

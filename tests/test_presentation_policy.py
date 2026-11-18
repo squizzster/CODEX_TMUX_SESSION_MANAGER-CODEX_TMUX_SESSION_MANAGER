@@ -6,6 +6,7 @@ from rodex.presentation_policy import (
     PRESENTATION_ITEM_SELECTOR_HISTORY_LIMIT,
     PRESENTATION_ITEM_TEXT_HISTORY_LIMIT,
     PRESENTATION_POLICY_TARGET,
+    PRESENTATION_TEXT_LIMIT_CHARS,
     PresentationEventKind,
     PresentationEventSelector,
     PresentationPolicyConfig,
@@ -465,3 +466,18 @@ def test_disconnect_discards_only_partial_item_text_state():
     presentation.observe_protocol_output(message_completed("retained", "complete"))
     presentation.reset_after_disconnect()
     assert [item.text for item in presentation.snapshot().items] == ["retained"]
+
+
+def test_saturated_stream_keeps_its_text_buffer_until_the_exact_completion():
+    presentation = SessionPresentationPipeline(initial_policy="light")
+    presentation.bind_root_thread(ROOT)
+    presentation.observe_protocol_output(message_started())
+    presentation.observe_protocol_output(message_delta("x" * (PRESENTATION_TEXT_LIMIT_CHARS - 1)))
+    presentation.observe_protocol_output(message_delta("yz"))
+    full = presentation.snapshot().items[0].text
+    assert full.endswith("y") and len(full) == PRESENTATION_TEXT_LIMIT_CHARS
+    for _ in range(10):
+        presentation.observe_protocol_output(message_delta("z"))
+    assert presentation.snapshot().items[0].text is full
+    presentation.observe_protocol_output(message_completed("finished"))
+    assert presentation.snapshot().items[0].text == "finished"

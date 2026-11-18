@@ -9,6 +9,7 @@ from threading import Event, Thread
 
 import pytest
 from runtime_peer_fixtures import TEST_PEER, LiveTestProcess, peer_response
+from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import unix_connect
 from websockets.sync.server import unix_serve
 
@@ -732,9 +733,6 @@ def test_event_tap_sends_only_semantic_wake_events_to_internal_workers(
             assert analytics.recv(timeout=1) == turn_completed
             with pytest.raises(TimeoutError):
                 analytics.recv(timeout=0.05)
-            assert observer.recv(timeout=1) == thread_started
-            assert observer.recv(timeout=1) == item_completed
-            assert observer.recv(timeout=1) == turn_completed
             with pytest.raises(TimeoutError):
                 observer.recv(timeout=0.05)
             assert [external.recv(timeout=1) for _ in range(4)] == [
@@ -743,6 +741,9 @@ def test_event_tap_sends_only_semantic_wake_events_to_internal_workers(
                 item_completed,
                 turn_completed,
             ]
+            tap.reset_after_disconnect(source_epoch=source_epoch)
+            with pytest.raises(ConnectionClosed):
+                observer.recv(timeout=1)
     finally:
         tap.close()
 
@@ -808,3 +809,22 @@ def test_event_tap_ready_signal_reports_the_current_active_turn(tmp_path: Path) 
             }
     finally:
         tap.close()
+
+
+def test_primary_stream_burst_coalesces_rollout_file_wakes(monkeypatch):
+    observer = CodexContextStatusObserver(lambda _: None, rollout_poll_interval_seconds=0.25)
+    observer.bind_primary_thread("root", "generation")
+    monkeypatch.setattr(observer, "_rollout_thread", object())
+    now = [10.0]
+    monkeypatch.setattr(observer, "_monotonic", lambda: now[0])
+    for _ in range(1000):
+        observer.observe_protocol_event(
+            {"method": "item/agentMessage/delta", "params": {"threadId": "root", "delta": "x"}},
+            connection_generation="generation",
+        )
+    assert observer._rollout_wake_snapshot() == 1
+    now[0] += 0.25
+    observer.observe_protocol_event(
+        {"method": "turn/completed", "params": {"threadId": "root"}}, connection_generation="generation"
+    )
+    assert observer._rollout_wake_snapshot() == 2

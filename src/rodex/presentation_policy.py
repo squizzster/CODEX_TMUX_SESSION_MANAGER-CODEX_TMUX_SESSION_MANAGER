@@ -426,10 +426,12 @@ class SessionPresentationPipeline:
             for item in items[-PRESENTATION_HYDRATED_ITEM_LIMIT:]:
                 if not isinstance(item, Mapping):
                     continue
+                item_text = _event_text("item/completed", {}, item)
+                if item_text is None:
+                    continue
                 item_id = _bounded_optional_text(item.get("id"))
                 item_type = _bounded_optional_text(item.get("type"))
-                item_text = _event_text("item/completed", {}, item)
-                if item_id is None or item_type is None or item_text is None:
+                if item_id is None or item_type is None:
                     continue
                 self._sequence += 1
                 projected = ProtocolPresentationEvent(
@@ -471,8 +473,9 @@ class SessionPresentationPipeline:
         item_text = self._item_texts.get(key)
         before = self._visible_item(item_text)
         visible_eviction = False
+        admitted = self._admitted_by_any_semantic_policy(event)
         if item_text is None:
-            if not self._admitted_by_any_semantic_policy(event):
+            if not admitted:
                 return False
             item_text = _AccumulatedItemText(
                 event.thread_id,
@@ -494,12 +497,14 @@ class SessionPresentationPipeline:
         if event.turn_id is not None:
             item_text.turn_id = event.turn_id
         if event.kind == PresentationEventKind.ITEM_DELTA and event.text:
-            item_text.text = (item_text.text + event.text)[:PRESENTATION_TEXT_LIMIT_CHARS]
+            remaining = PRESENTATION_TEXT_LIMIT_CHARS - len(item_text.text)
+            if remaining > 0:
+                item_text.text += event.text[:remaining]
         elif event.method == "item/completed":
             if event.text is not None:
                 item_text.text = event.text
             item_text.complete = True
-        if self._admitted_by_any_semantic_policy(event):
+        if admitted:
             item_text.selector_events.append(event)
         return visible_eviction or before != self._visible_item(item_text)
 

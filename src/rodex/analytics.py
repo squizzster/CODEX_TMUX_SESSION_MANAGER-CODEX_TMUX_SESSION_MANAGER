@@ -12,7 +12,6 @@ import time
 from collections import Counter, OrderedDict, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
-from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import Enum
@@ -79,6 +78,7 @@ from .analytics_source_reader import (
     open_rollout_descriptor,
     resolve_rollout_path,
 )
+from .app_server_contract import CODEX_APP_SERVER
 from .process_contracts import AnalyticsRuntimeConfig
 from .runtime_peer import RuntimePeerIdentity
 from .source_configuration import default_codex_sessions_root as default_codex_sessions_root
@@ -1344,6 +1344,17 @@ class SharedAnalyticsCoordinator:
         thread_id = analytics_event_thread_id(event)
         if thread_id is None:
             return
+        # The worker consumes a dirty identity and an optional creation timestamp.
+        # Tool bodies and thread histories can be arbitrarily large.
+        method = event["method"]
+        if method == CODEX_APP_SERVER.thread_started_method:
+            thread = {"id": str(thread_id)}
+            created_at = event["params"]["thread"].get("createdAt")
+            if isinstance(created_at, (int, float, str)) and not isinstance(created_at, bool):
+                thread["createdAt"] = created_at
+            wake = {"method": method, "params": {"thread": thread}}
+        else:
+            wake = {"method": method, "params": {"threadId": str(thread_id)}}
         with self._lock:
             entry = self._runtimes.get(runtime_id)
             if entry is None or (entry.retiring and entry.producers_quiesced):
@@ -1353,7 +1364,7 @@ class SharedAnalyticsCoordinator:
                 entry.pending_events.clear()
                 entry.full_reconcile = True
             else:
-                entry.pending_events.append(deepcopy(event))
+                entry.pending_events.append(wake)
             entry.pending_thread_ids.add(thread_id)
             entry.first_dirty_at = now if entry.first_dirty_at is None else entry.first_dirty_at
             entry.last_dirty_at = now

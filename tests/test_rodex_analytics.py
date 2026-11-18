@@ -2768,3 +2768,26 @@ def test_adapter_maps_partial_values_but_rejects_fatal_or_valueless_results(
         assert calculation.coverage_state == expected_coverage
         assert calculation.statistics_projection.analyzer_source_count == 1
     assert closed == [True]
+
+
+def test_analytics_handoff_retains_only_detached_thread_identity_and_creation_time(tmp_path):
+    config = _config(tmp_path)
+    coordinator = SharedAnalyticsCoordinator()
+    runtime = str(config.runtime_id)
+    thread_id = str(config.codex_session_id)
+    coordinator.reserve(_pending_config(config))
+
+    class UnusedToolBody(list):
+        def __deepcopy__(self, _memo):
+            raise AssertionError("analytics traversed a tool payload")
+
+    thread = {"id": thread_id, "createdAt": 1750000000, "turns": UnusedToolBody()}
+    coordinator.observe_protocol_event(runtime, {"method": "thread/started", "params": {"thread": thread}})
+    thread.clear()
+    params = {"threadId": thread_id, "item": {"content": UnusedToolBody()}}
+    coordinator.observe_protocol_event(runtime, {"method": "item/completed", "params": params})
+    params.clear()
+    assert list(coordinator._runtimes[runtime].pending_events) == [
+        {"method": "thread/started", "params": {"thread": {"id": thread_id, "createdAt": 1750000000}}},
+        {"method": "item/completed", "params": {"threadId": thread_id}},
+    ]

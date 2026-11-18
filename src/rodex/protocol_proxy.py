@@ -138,7 +138,7 @@ class CodexProtocolEventTap:
         self._peer_identity = peer_identity
         self._endpoint = ExclusiveUnixEndpoint(event_socket_path)
         self._queue_size = queue_size
-        self._subscribers: dict[queue.Queue[str | bytes | object], tuple[bool, Any]] = {}
+        self._subscribers: dict[queue.Queue[str | bytes | object], tuple[str, Any]] = {}
         self._subscribers_lock = Lock()
         self._closed = False
         self._source_epoch = 0
@@ -213,8 +213,10 @@ class CodexProtocolEventTap:
                 _update_known_threads(self._known_threads, self._active_turns, event)
             # Registration, publication and source loss share one ordering point.
             # Never enqueue an old frame after invalidation drained its queue.
-            for subscriber, (analytics_only, _connection) in self._subscribers.items():
-                if analytics_only and not is_analytics_event:
+            for subscriber, (path, _connection) in self._subscribers.items():
+                if path == AGENT_OBSERVER_EVENT_STREAM_PATH or (
+                    path == ANALYTICS_EVENT_STREAM_PATH and not is_analytics_event
+                ):
                     continue
                 try:
                     subscriber.put_nowait(message)
@@ -236,7 +238,7 @@ class CodexProtocolEventTap:
             self._subscribers.clear()
             self._active_turns.clear()
             self._known_threads.clear()
-        for subscriber, (_analytics_only, connection) in subscribers:
+        for subscriber, (_path, connection) in subscribers:
             _close_subscriber_queue(subscriber)
             _interrupt_subscriber_connection(connection)
         if server is not None:
@@ -257,37 +259,36 @@ class CodexProtocolEventTap:
             self._subscribers.clear()
             self._active_turns.clear()
             self._known_threads.clear()
-        for subscriber, (_semantic_only, connection) in subscribers:
+        for subscriber, (_path, connection) in subscribers:
             _close_subscriber_queue(subscriber)
             _interrupt_subscriber_connection(connection)
 
     def _handle_subscriber(self, connection: Any) -> None:
         subscriber: queue.Queue[str | bytes | object] = queue.Queue(self._queue_size)
-        semantic_only = _connection_path(connection) in {
-            ANALYTICS_EVENT_STREAM_PATH,
-            AGENT_OBSERVER_EVENT_STREAM_PATH,
-        }
+        path = _connection_path(connection)
         with self._subscribers_lock:
             if self._closed or not self._source_available:
                 admitted = False
-                ready_message = ""
             else:
                 admitted = True
-                self._subscribers[subscriber] = (semantic_only, connection)
-                ready_message = json.dumps(
-                    {
-                        "method": EVENT_STREAM_READY_METHOD,
-                        "params": {
-                            "activeTurns": dict(self._active_turns),
-                            "knownThreads": list(self._known_threads.values()),
-                        },
-                    },
-                    separators=(",", ":"),
+                self._subscribers[subscriber] = (path, connection)
+                ready_state = (
+                    None
+                    if path == AGENT_OBSERVER_EVENT_STREAM_PATH
+                    else {
+                        "activeTurns": dict(self._active_turns),
+                        "knownThreads": list(self._known_threads.values()),
+                    }
                 )
         if not admitted:
             _interrupt_subscriber_connection(connection)
             return
         try:
+            ready_message = (
+                EVENT_STREAM_READY_MESSAGE
+                if ready_state is None
+                else json.dumps({"method": EVENT_STREAM_READY_METHOD, "params": ready_state}, separators=(",", ":"))
+            )
             connection.send(ready_message)
             while True:
                 try:
@@ -314,7 +315,7 @@ class CodexProtocolEventTap:
             if registration is None:
                 return
         _close_subscriber_queue(subscriber)
-        _semantic_only, connection = registration
+        _path, connection = registration
         _interrupt_subscriber_connection(connection)
 
 
@@ -560,6 +561,7 @@ class CodexContextStatusObserver:
         self._rollout_thread: Thread | None = None
         self._rollout_wake_condition = Condition()
         self._rollout_wake_generation = 0
+        self._next_rollout_wake_at = float("-inf")
         self._closed = False
         self._lock = Lock()
 
@@ -726,6 +728,7 @@ class CodexContextStatusObserver:
                     self._signal_rollout_follower()
                 self._rollout_stop = None
                 self._rollout_thread = None
+                self._next_rollout_wake_at = float("-inf")
                 self._primary_thread_id = thread_id
                 self._connection_generation = connection_generation
                 unknown = context_status_segment(None)
@@ -770,13 +773,17 @@ class CodexContextStatusObserver:
 
     def _wake_rollout_follower(self, thread_id: str, connection_generation: str | None) -> None:
         with self._lock:
-            should_wake = (
-                not self._closed
-                and self._accept_thread_locked(thread_id, connection_generation)
-                and self._rollout_thread is not None
-            )
-        if should_wake:
-            self._signal_rollout_follower()
+            if (
+                self._closed
+                or self._rollout_thread is None
+                or not self._accept_thread_locked(thread_id, connection_generation)
+            ):
+                return
+            now = self._monotonic()
+            if now < self._next_rollout_wake_at:
+                return
+            self._next_rollout_wake_at = now + self._rollout_poll_interval_seconds
+        self._signal_rollout_follower()
 
     def _signal_rollout_follower(self) -> None:
         with self._rollout_wake_condition:
@@ -908,6 +915,7 @@ class CodexContextStatusObserver:
                                     break
                                 checkpoint = advanced_checkpoint
                                 idle_interval_seconds = self._rollout_poll_interval_seconds
+                            previous_wake = wake_generation
                             stopped, wake_generation = self._wait_for_rollout_activity(
                                 stop,
                                 wake_generation,
@@ -921,10 +929,13 @@ class CodexContextStatusObserver:
                                 checkpoint,
                             ):
                                 break
-                            idle_interval_seconds = min(
-                                idle_interval_seconds * 2,
-                                self._rollout_max_idle_poll_interval_seconds,
-                            )
+                            if wake_generation != previous_wake:
+                                # Catch a trailing append even when its native hint was coalesced.
+                                idle_interval_seconds = self._rollout_poll_interval_seconds
+                            else:
+                                idle_interval_seconds = min(
+                                    idle_interval_seconds * 2, self._rollout_max_idle_poll_interval_seconds
+                                )
                             continue
                         idle_interval_seconds = self._rollout_poll_interval_seconds
                         if discarding_long_line:

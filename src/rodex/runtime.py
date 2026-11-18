@@ -2849,12 +2849,14 @@ def _run_runtime_service(
                 command_policy_status.inactive(policy_inactive_reason)
             else:
                 command_policy_status.active()
+            projection_guard = ProtocolProjectionGuard()
             agent_observer_controller = AgentObserverCoordinator(
                 tmux_binary,
                 tmux_runtime_capability,
                 tmux_pane_target,
                 protocol_event_socket_path,
                 interaction_pipeline=interaction_pipeline,
+                projection_guard=projection_guard,
             )
             tool_call_status = TmuxToolCallStatus(
                 tmux_binary,
@@ -2868,7 +2870,6 @@ def _run_runtime_service(
                 tmux_pane_target,
             )
             context_status.update(context_status_segment(None))
-            projection_guard = ProtocolProjectionGuard()
 
             def publish_context_status(rendered_status: str) -> None:
                 # Display failure must not skip the percentage callback which

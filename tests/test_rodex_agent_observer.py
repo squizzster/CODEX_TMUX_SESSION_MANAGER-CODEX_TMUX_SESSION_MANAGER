@@ -32,6 +32,7 @@ from rodex.interaction_pipeline import (
 )
 from rodex.observer_contract import OBSERVER_PROJECTED_TEXT_MAX_CHARS
 from rodex.observer_pane import ObserverPaneController
+from rodex.protocol_projection import ProtocolProjectionGuard
 from rodex.protocol_proxy import CodexProtocolEventTap
 from rodex.runtime_peer import RuntimePeerIdentity
 from rodex.tmux_session_capability import RODEX_SHARED_TMUX_PROTOCOL, TmuxRuntimeCapability
@@ -542,9 +543,10 @@ def test_exact_spawn_creates_a_disabled_top_third_without_changing_focus(
     ]
     assert "--initial-event" in split
     joined_split = shlex.join(split)
-    assert str(TRACE_CURSOR) in joined_split
-    assert "subAgentActivity" in joined_split
-    assert "/root/live-review" in joined_split
+    assert split[split.index("--initial-event") + 1] == "{}"
+    first_activity = _observer_snapshot_events(sent[-1][1])[0]
+    assert first_activity["after_event_id"] == str(TRACE_CURSOR)
+    assert first_activity["item"]["agent_path"] == "/root/live-review"
     assert "prompt" not in joined_split
     mutations = [
         action
@@ -707,10 +709,11 @@ def test_same_turn_parent_request_is_sent_exactly_without_entering_process_args(
         for action in _tmux_command_actions(command[-2])
         if action[0] == "split-window"
     )
-    assert request not in split[-1]
-    assert "root_request_context_follows" in split[-1]
+    assert request not in shlex.join(split)
+    assert split[-1] == "{}"
     assert len(sent) == 1
     path, snapshot = sent[0]
+    assert _observer_snapshot_events(snapshot)[0]["root_request_context_follows"] is True
     assert path == observer_control_socket_path(tmp_path / "events-runtime-a.sock")
     root_request_context = next(
         event for event in _observer_snapshot_events(snapshot) if event["kind"] == "root_request_context"
@@ -2321,8 +2324,10 @@ def test_two_runtime_observer_notifications_are_socket_isolated(tmp_path: Path) 
 
 
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
+@pytest.mark.parametrize("background", [False, True], ids=["inline", "runtime"])
 def test_real_tmux_observer_renders_request_and_exits_with_its_runtime(
     tmp_path: Path,
+    background: bool,
 ) -> None:
     tmux = shutil.which("tmux")
     assert tmux is not None
@@ -2494,6 +2499,7 @@ def test_real_tmux_observer_renders_request_and_exits_with_its_runtime(
             event_socket,
             python_executable=sys.executable,
             interaction_pipeline=pipeline,
+            projection_guard=ProtocolProjectionGuard() if background else None,
         )
         controller.activate(
             database_path=database,
@@ -2506,6 +2512,14 @@ def test_real_tmux_observer_renders_request_and_exits_with_its_runtime(
         controller.observe_protocol_event(_collaboration_invocation_event(prompt=exact_request))
         controller.observe_protocol_event(_spawn_event())
 
+        if background:
+            # The host returns before tmux opens the pane. Observe registration, then send
+            # immediately to exercise the socket handshake during child process startup.
+            deadline = time.monotonic() + 3
+            while controller._pane.locate() is None:
+                if time.monotonic() >= deadline:
+                    pytest.fail("background observer did not register its pane")
+                time.sleep(0.01)
         # No readiness sleep: this must wait for the real observer's socket before
         # sending once, and obtain admission from the exact newly created pane.
         startup_notice = pipeline.send_message(target="agent-observer", text="Observer startup delivery succeeded")

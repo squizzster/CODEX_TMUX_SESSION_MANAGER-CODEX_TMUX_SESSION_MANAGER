@@ -44,6 +44,7 @@ from .observer_contract import (
     OBSERVER_SCHEMA,
 )
 from .observer_pane import ObserverPaneController
+from .observer_pane_updates import ObserverPaneUpdate, ObserverPaneUpdates
 from .observer_projection import (
     optional_uuid_text,
     project_agent_message_event,
@@ -52,6 +53,7 @@ from .observer_projection import (
     project_user_message_event,
 )
 from .observer_state import ActiveTurnReader, ObserverStateReducer
+from .protocol_projection import ProtocolProjectionGuard
 from .protocol_proxy import AGENT_OBSERVER_EVENT_STREAM_PATH
 from .runtime_endpoint import ExclusiveUnixEndpoint
 from .runtime_peer import RuntimePeerIdentity, RuntimePeerIdentityError, verified_runtime_connection
@@ -324,6 +326,7 @@ class AgentObserverCoordinator:
         event_sender: EventSender | None = None,
         python_executable: str = sys.executable,
         interaction_pipeline: SessionInteractionPipeline | None = None,
+        projection_guard: ProtocolProjectionGuard | None = None,
     ) -> None:
         self._protocol_event_socket_path = protocol_event_socket_path
         self._peer_identity = RuntimePeerIdentity(capability.runtime_id, capability.tmux_server_id)
@@ -350,6 +353,18 @@ class AgentObserverCoordinator:
         self._bound_source_generation: str | None = None
         self._source_was_bound = False
         self._closed = False
+        self._pane_start_revision = 0
+        self._pane_trace_cursor: str | None = None
+        self._pane_cursor_captured = False
+        # Standalone callers apply effects inline. The runtime supplies its shared
+        # projection guard to run pane I/O on a bounded background worker.
+        self._pane_updates = (
+            ObserverPaneUpdates(
+                lambda update: projection_guard.observe("agent-observer-pane", self._apply_pane_update, update)
+            )
+            if projection_guard is not None
+            else None
+        )
         self._pending_pane_close = False
         self._pane_close_attempts = 0
         self._pane_close_generation = 0
@@ -415,8 +430,20 @@ class AgentObserverCoordinator:
             if self._observer_state.expire_protocol_state():
                 self._send_observer_snapshot(self._observer_state.snapshot())
             previously_running = self._observer_state.running_agent_count
-            initial_event = self._observe_protocol_event_locked(event)
-            self._reconcile_observer_pane(previously_running, initial_event)
+            activity = self._observe_protocol_event_locked(event)
+            # Only a lifecycle signal can revive an exhausted close retry.
+            retry_close = bool(
+                self._pending_pane_close
+                and event
+                and event.get("method")
+                in (
+                    CODEX_APP_SERVER.turn_started_method,
+                    CODEX_APP_SERVER.turn_completed_method,
+                    CODEX_APP_SERVER.thread_status_changed_method,
+                )
+                and self._pane_close_retry is None
+            )
+            self._reconcile_observer_pane(previously_running, saw_activity=activity is not None, retry_close=retry_close)
 
     def _observe_protocol_event_locked(
         self,
@@ -457,11 +484,9 @@ class AgentObserverCoordinator:
         target_is_known = self._observer_state.knows_agent(target_thread_id)
         if not is_new_spawn and not is_known and not target_is_known:
             return
-        if is_new_spawn:
-            assert self._rodex_sessions_id is not None
-            cursor = self._cursor_reader(self._rodex_sessions_id, self._database_path)
-            projected["after_event_id"] = None if cursor is None else str(cursor)
-        if not self._observer_state.remember_activity(item_id, projected):
+        if not self._observer_state.remember_activity(
+            item_id, projected, read_start_cursor=self._trace_cursor if is_new_spawn else None
+        ):
             return
         if self._observer_state.correlation_is_uncertain(item_id):
             if self._observer_state.start_agent_work(target_thread_id, request_id=item_id):
@@ -600,35 +625,79 @@ class AgentObserverCoordinator:
     def _prune_target_thread(self, target_thread_id: str) -> None:
         self._send_observer_snapshot(self._observer_state.prune_protocol_target(target_thread_id))
 
+    def _trace_cursor(self) -> str | None:
+        # One pane reads a single durable stream across all overlapping agent work.
+        # Its first snapshot may arrive after later spawns or turn notifications.
+        if not self._pane_cursor_captured:
+            assert self._rodex_sessions_id is not None and self._database_path is not None
+            cursor = self._cursor_reader(self._rodex_sessions_id, self._database_path)
+            self._pane_trace_cursor = None if cursor is None else str(cursor)
+            self._pane_cursor_captured = True
+        return self._pane_trace_cursor
+
     def _publish_agent_work_started(self, target_thread_id: str) -> None:
-        assert self._rodex_sessions_id is not None and self._database_path is not None
         event = self._observer_state.agent_work_started_event(target_thread_id, str(self._root_thread_id))
-        cursor = self._cursor_reader(self._rodex_sessions_id, self._database_path)
-        event["after_event_id"] = None if cursor is None else str(cursor)
+        event["after_event_id"] = self._trace_cursor()
         self._send_observer_event(event)
 
-    def _reconcile_observer_pane(self, previously_running: int, initial_event: dict[str, object] | None = None) -> None:
+    def _reconcile_observer_pane(
+        self, previously_running: int, *, saw_activity: bool = False, retry_close: bool = False
+    ) -> None:
         """The work reducer alone decides automatic visibility; pane mechanics stay in the pipeline."""
-        if (
-            self._observer_state.running_agent_count == previously_running
-            and initial_event is None
-            and not self._pending_pane_close
-        ):
+        running = self._observer_state.running_agent_count
+        if not running and self._pane_cursor_captured:
+            self._pane_cursor_captured = False
+        if running == previously_running and not saw_activity and not retry_close:
             return
-        if self._pending_pane_close or (previously_running and not self._observer_state.running_agent_count):
-            # An indeterminate old close may still execute after work restarts.
-            # Finish retiring that exact pane before admitting a new generation.
-            self._pending_pane_close = True
-            self._pane_close_attempts += 1
-            result = self._pane.close()
-            if result.accepted or self._pane.closure_confirmed():
-                self._cancel_pane_close()
-                if self._event_dispatcher is not None:
-                    self._event_dispatcher.discard_pending()
-            else:
-                self._schedule_pane_close_retry()
+        retire = bool(previously_running and not running)
+        if retire:
+            self._pane_start_revision = self._observer_state.revision
+        self._submit_pane_update(
+            ObserverPaneUpdate(
+                self._pane_start_revision, retire=retire, retry_close=retry_close, ensure_open=bool(running)
+            )
+        )
+
+    def _submit_pane_update(self, update: ObserverPaneUpdate) -> None:
+        if self._pane_updates is None:
+            self._apply_pane_update(update)
+        else:
+            self._pane_updates.submit(update)
+
+    def _apply_pane_update(self, update: ObserverPaneUpdate) -> None:
+        with self._lifecycle_lock:
+            if self._closed:
                 return
-        if self._observer_state.running_agent_count and self._pane.locate() is None:
+            if update.retire:
+                self._pending_pane_close = True
+            closing = self._pending_pane_close
+            if closing:
+                if not (update.retire or update.retry_close or update.ensure_open):
+                    return
+                self._pane_close_attempts += 1
+        if closing:
+            closed = False
+            try:
+                closed = self._pane.close().accepted or self._pane.closure_confirmed()
+            finally:
+                with self._lifecycle_lock:
+                    if closed:
+                        self._cancel_pane_close()
+                    elif not self._closed:
+                        self._schedule_pane_close_retry()
+            if not closed:
+                return
+            if self._event_dispatcher is not None:
+                self._event_dispatcher.discard_pending()
+
+        with self._lifecycle_lock:
+            if self._closed or update.generation != self._pane_start_revision:
+                return
+        snapshot = update.snapshot
+        if update.ensure_open and self._pane.locate() is None:
+            with self._lifecycle_lock:
+                if self._closed or update.generation != self._pane_start_revision:
+                    return
             assert self._database_path is not None and self._rodex_sessions_id is not None
             assert self._rodex_session_id is not None and self._root_thread_id is not None
             pane = self._pane.create(
@@ -637,10 +706,16 @@ class AgentObserverCoordinator:
                 rodex_session_id=self._rodex_session_id,
                 root_thread_id=self._root_thread_id,
                 protocol_event_socket_path=self._protocol_event_socket_path,
-                initial_event=initial_event or {},
+                initial_event={},
             )
             if pane is not None:
-                self._send_observer_snapshot(self._observer_state.snapshot())
+                with self._lifecycle_lock:
+                    if self._closed or update.generation != self._pane_start_revision:
+                        return
+                    snapshot = self._observer_state.snapshot()
+        if snapshot is not None:
+            with suppress(OSError):
+                self._pane.send_state(snapshot)
 
     def _cancel_pane_close(self) -> None:
         self._pending_pane_close = False
@@ -661,7 +736,7 @@ class AgentObserverCoordinator:
                     return
                 self._pane_close_retry = None
                 if self._pending_pane_close:
-                    self._reconcile_observer_pane(self._observer_state.running_agent_count)
+                    self._reconcile_observer_pane(self._observer_state.running_agent_count, retry_close=True)
 
         timer = Timer(OBSERVER_PANE_CLOSE_RETRY_DELAYS[self._pane_close_attempts - 1], retry)
         timer.daemon = True
@@ -676,7 +751,9 @@ class AgentObserverCoordinator:
             self._bound_source_generation = None
             self._observer_state.bind_active_turn_reader(lambda _target: (False, None))
             previously_running = self._observer_state.running_agent_count
-            self._send_observer_snapshot(self._observer_state.reset_epoch())
+            snapshot = self._observer_state.reset_epoch()
+            self._pane_start_revision = self._observer_state.revision
+            self._send_observer_snapshot(snapshot)
             self._reconcile_observer_pane(previously_running)
 
     def reset_protocol_source(self, source_generation: str) -> None:
@@ -692,9 +769,11 @@ class AgentObserverCoordinator:
                 return
             self._closed = True
             self._cancel_pane_close()
-            if self._event_dispatcher is not None:
-                self._event_dispatcher.close()
             self._observer_state.discard_producer_state()
+        if self._pane_updates is not None:
+            self._pane_updates.close()
+        if self._event_dispatcher is not None:
+            self._event_dispatcher.close()
 
     def _root_request_context_event(
         self,
@@ -721,8 +800,7 @@ class AgentObserverCoordinator:
         self._send_observer_snapshot(self._observer_state.observe(event))
 
     def _send_observer_snapshot(self, snapshot: dict[str, object]) -> None:
-        with suppress(OSError):
-            self._pane.send_state(snapshot)
+        self._submit_pane_update(ObserverPaneUpdate(self._pane_start_revision, snapshot=snapshot))
 
     def _deliver_observer_message(self, text: str, pane_id: str | None) -> None:
         _send_observer_display_message(
@@ -743,6 +821,13 @@ class AgentObserverCoordinator:
             self._send_observer_snapshot(self._observer_state.snapshot())
 
     def _deliver_observer_snapshot(self, snapshot: dict[str, object]) -> None:
+        with self._lifecycle_lock:
+            if (
+                self._closed
+                or snapshot["epoch"] != self._observer_state.epoch
+                or snapshot["revision"] < self._pane_start_revision
+            ):
+                return
         assert self._event_sender is not None
         self._event_sender(observer_control_socket_path(self._protocol_event_socket_path), snapshot)
 
@@ -1929,6 +2014,7 @@ def _run_observer_view(
             default=None,
         )
         semantic_events = [event for event in batch if event.get("kind") != "observer_state_snapshot"]
+        was_monitoring = view.monitoring
         if latest_snapshot is not None:
             previous_epoch = view.transport_epoch
             changes = view.accept_observer_state_snapshot(latest_snapshot)
@@ -1976,6 +2062,8 @@ def _run_observer_view(
                     if publication is None or (sequence, caught_up) > publication:
                         publication = (sequence, caught_up)
                     trace_pending = True
+        if not was_monitoring and view.monitoring:
+            trace_pending = True
         if trace_pending:
             trace_pending = _read_and_render_trace_page(
                 view,

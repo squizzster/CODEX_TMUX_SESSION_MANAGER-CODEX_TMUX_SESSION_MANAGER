@@ -116,6 +116,10 @@ class ObserverStateReducer:
         return self._epoch
 
     @property
+    def revision(self) -> int:
+        return self._revision
+
+    @property
     def active_events(self) -> tuple[dict[str, object], ...]:
         return tuple(dict(event) for event in self._active.values())
 
@@ -236,7 +240,9 @@ class ObserverStateReducer:
         self._require_mode("producer")
         return target_thread_id in self._active_agent_work
 
-    def remember_activity(self, item_id: str, event: dict[str, object]) -> bool:
+    def remember_activity(
+        self, item_id: str, event: dict[str, object], *, read_start_cursor: Callable[[], str | None] | None = None
+    ) -> bool:
         self._require_mode("producer")
         if event.get("thread_id") != self._root_thread_id:
             return False
@@ -251,6 +257,8 @@ class ObserverStateReducer:
             return False
         if not self._remember_agent(target, str(item["agent_path"])):
             return False
+        if read_start_cursor is not None and not correlation.uncertain:
+            event["after_event_id"] = read_start_cursor()
         previous = correlation.activities.get(target)
         if previous == event:
             return False
@@ -338,10 +346,13 @@ class ObserverStateReducer:
         self._require_mode("producer")
         now = self._monotonic()
         expired = False
-        for key, correlation in tuple(self._correlations.items()):
-            if correlation.expires_at <= now:
-                self._evict_correlation(key)
-                expired = True
+        # Deadlines are assigned on insertion and never extended.
+        while self._correlations:
+            key, oldest = next(iter(self._correlations.items()))
+            if oldest.expires_at > now:
+                break
+            self._evict_correlation(key)
+            expired = True
         return expired
 
     def _correlation_key(self, item_id: str) -> ObserverCorrelationKey:

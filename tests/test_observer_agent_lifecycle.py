@@ -5,9 +5,11 @@ import queue
 import shlex
 import subprocess
 import uuid
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
+from test_primary_event_continuity import connect, running_proxy
 
 import rodex.agent_observer as observer_module
 from rodex.agent_observer import (
@@ -19,6 +21,7 @@ from rodex.agent_observer import (
 from rodex.interaction_pipeline import InteractionOperation, SessionInteractionPipeline
 from rodex.observer_projection import project_agent_message_event
 from rodex.observer_state import ObserverStateReducer
+from rodex.protocol_projection import ProtocolProjectionGuard
 from rodex.tmux_session_capability import TmuxRuntimeCapability
 from rodex_registry import RodexRuntimeId
 
@@ -68,7 +71,8 @@ def invocation(*, tool="followupTask", item_id="followup-1", status="completed")
 
 
 @pytest.fixture
-def harness(tmp_path):
+def harness(tmp_path, request):
+    guard = ProtocolProjectionGuard() if getattr(request, "param", None) == "runtime" else None
     panes = SimpleNamespace(observer=None, next_id=9, mutations=[], calls=[], trace_cursor=None, receipt="")
 
     def execute(action):
@@ -131,6 +135,7 @@ def harness(tmp_path):
         cursor_reader=lambda *_: panes.trace_cursor,
         event_sender=lambda _path, snapshot: snapshots.append(snapshot),
         interaction_pipeline=pipeline,
+        projection_guard=guard,
     )
     controller.activate(
         database_path=tmp_path / "registry.sqlite3",
@@ -143,6 +148,7 @@ def harness(tmp_path):
         panes=panes,
         pipeline=pipeline,
         snapshots=snapshots,
+        guard=guard,
         state=controller._observer_state,
         send=controller.observe_protocol_event,
     )
@@ -585,3 +591,215 @@ def test_trace_pages_acknowledge_latest_publication_at_end_then_block(harness, m
     )
     assert observer_module._run_observer_view(view, 1, harness.controller._database_path, controls) == 0
     assert flushed == [True]
+
+
+@pytest.mark.parametrize("harness", ["runtime"], indirect=True)
+def test_blocked_tmux_allows_native_forwarding_disconnect_and_replacement(harness, tmp_path):
+    entered, release, current_state = Event(), Event(), Event()
+    executor = harness.controller._pane._pane._tmux_executor
+    run = executor._runner
+    send = harness.controller._event_sender
+
+    def blocked_once(command, **options):
+        if "split-window" in command[-2] and not entered.is_set():
+            entered.set()
+            assert release.wait(5)
+        return run(command, **options)
+
+    def record(path, snapshot):
+        send(path, snapshot)
+        if SECOND in json.dumps(snapshot) and snapshot["epoch"] == 1:
+            current_state.set()
+
+    executor._runner = blocked_once
+    harness.controller._event_sender = record
+    with running_proxy(tmp_path, interactions=harness.pipeline) as (proxy, _tap):
+        proxy._primary_agent_observer = harness.controller
+        try:
+            with connect(tmp_path / "proxy.sock", "/rpc") as old:
+                old.send(json.dumps(activity()))
+                old.recv(timeout=1)
+                assert entered.wait(1)
+                for frame in ('{"method":"progress"}', b"untouched bytes"):
+                    old.send(frame)
+                    assert old.recv(timeout=1) == frame
+            proxy.wait_for_primary_connection_release(1)
+            with connect(tmp_path / "proxy.sock", "/rpc") as replacement:
+                new_spawn = json.dumps(activity(SECOND, item_id="replacement"))
+                replacement.send(new_spawn)
+                assert replacement.recv(timeout=1) == new_spawn
+                replacement.send("barrier")
+                assert replacement.recv(timeout=1) == "barrier"
+                release.set()
+                assert current_state.wait(2)
+                assert harness.panes.observer == "%10"
+                assert FIRST not in json.dumps(harness.snapshots)
+                assert all(
+                    action[action.index("--initial-event") + 1] == "{}"
+                    for action in harness.panes.mutations
+                    if action[0] == "split-window"
+                )
+                assert sum(action[0] == "kill-pane" for action in harness.panes.mutations) == 1
+                assert harness.guard.failures == ()
+        finally:
+            release.set()
+
+
+def test_replayed_spawn_preserves_first_durable_cursor_even_after_new_publications(harness):
+    cursor = uuid.UUID(int=17)
+    harness.panes.trace_cursor = cursor
+    harness.send(activity())
+    original = harness.snapshots[-1]
+    harness.controller._cursor_reader = lambda *_: pytest.fail("cursor recaptured for the same spawn")
+    harness.send(activity())
+    assert harness.snapshots[-1] is original
+    harness.send(activity(method="item/completed"))
+    events = harness.snapshots[-1]["state"]["events"] + harness.snapshots[-1]["state"]["tombstones"]
+    assert all(event["after_event_id"] == str(cursor) for event in events)
+    assert events
+
+
+def test_first_pane_snapshot_starts_durable_read_without_another_publication(harness, monkeypatch):
+    cursor = uuid.UUID(int=18)
+    harness.panes.trace_cursor = cursor
+    harness.send(activity())
+    view = AgentObserverView(root_thread_id=uuid.UUID(ROOT), initial_event={})
+    reads = []
+
+    class Controls(queue.Queue):
+        sent = False
+
+        def get(self, block=True, timeout=None):
+            if block:
+                if self.sent:
+                    return {"kind": "runtime_closed"}
+                self.sent = True
+                return harness.snapshots[-1]
+            return super().get(block=False)
+
+    def read_page(_session, _database, *, after_event_id, limit):
+        reads.append(after_event_id)
+        return SimpleNamespace(events=())
+
+    monkeypatch.setattr(observer_module, "read_rodex_agent_trace", read_page)
+    monkeypatch.setattr(observer_module, "read_rodex_agent_observer_turn_evidence", lambda *_: ())
+    assert observer_module._run_observer_view(view, 1, harness.controller._database_path, Controls()) == 0
+    assert reads == [cursor]
+
+
+@pytest.mark.parametrize("harness", ["runtime"], indirect=True)
+def test_busy_pane_makes_display_progress_and_coalesces_newer_snapshots(harness):
+    ready, entered, release, caught_up = Event(), Event(), Event(), Event()
+    send = harness.controller._event_sender
+
+    def record(path, snapshot):
+        send(path, snapshot)
+        ready.set()
+        if "message-100" in json.dumps(snapshot):
+            caught_up.set()
+
+    harness.controller._event_sender = record
+    harness.send(activity())
+    assert ready.wait(2)
+    send_state = harness.controller._pane.send_state
+
+    def pause(snapshot):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(5)
+        return send_state(snapshot)
+
+    harness.controller._pane.send_state = pause
+
+    def message(index):
+        return {
+            "method": "item/completed",
+            "params": {
+                "threadId": FIRST,
+                "turnId": "child",
+                "item": {
+                    "id": f"message-{index}",
+                    "type": "agentMessage",
+                    "text": f"line {index}",
+                    "phase": "commentary",
+                },
+            },
+        }
+
+    try:
+        harness.send(message(1))
+        assert entered.wait(2)
+        in_flight = harness.state.revision
+        for index in range(2, 101):
+            harness.send(message(index))
+        last = harness.state.revision
+    finally:
+        release.set()
+    assert caught_up.wait(2)
+    assert [s["revision"] for s in harness.snapshots if s["revision"] >= in_flight] == [in_flight, last]
+    assert harness.guard.failures == ()
+
+
+@pytest.mark.parametrize("harness", ["runtime"], indirect=True)
+def test_async_reopen_retires_exact_pane_after_failed_close(harness, close_retries, monkeypatch):
+    opened, retry_armed, reopened = Event(), Event(), Event()
+    monkeypatch.setattr(ManualRetry, "start", lambda self: retry_armed.set())
+    send = harness.controller._event_sender
+
+    def record(path, snapshot):
+        send(path, snapshot)
+        (opened if snapshot["pane_id"] == "%9" else reopened).set()
+
+    harness.controller._event_sender = record
+    harness.send(activity())
+    assert opened.wait(2)
+    rejected, restore = reject_closes(harness)
+    harness.send(turn())
+    assert retry_armed.wait(2) and len(rejected) == 1
+    for _ in range(100):
+        harness.send({"method": "item/agentMessage/delta", "params": {"threadId": ROOT, "delta": "x"}})
+    restore()
+    harness.send(turn(method="turn/started", turn_id="revived"))
+    assert reopened.wait(2) and close_retries[0].cancelled
+    close_retries[0].callback()
+    assert harness.panes.observer == "%10"
+    assert len(rejected) == 1 and harness.guard.failures == ()
+
+
+def test_unexpired_correlations_inspect_only_the_oldest_deadline():
+    clock = [0.0]
+    state = ObserverStateReducer.producer(monotonic=lambda: clock[0])
+    inspected = []
+
+    class CountEntries(dict):
+        def items(self):
+            for key, correlation in super().items():
+                inspected.append(key)
+                yield key, correlation
+
+    state._correlations = CountEntries()
+    for i in range(100):
+        clock[0] = float(i)
+        state._correlation(str(i))
+    assert not state.expire_protocol_state()
+    assert len(inspected) == 1
+    clock[0] = state._correlation("2").expires_at
+    inspected.clear()
+    assert state.expire_protocol_state()
+    assert len(inspected) == 4
+    assert len(state._correlations) == 97
+
+
+@pytest.mark.parametrize("first_cursor", [None, uuid.UUID(int=18)])
+def test_delayed_pane_opens_at_first_spawn_even_when_other_turns_started(harness, first_cursor):
+    harness.panes.trace_cursor = first_cursor
+    harness.send(activity())
+    harness.controller._cursor_reader = lambda *_: pytest.fail("new cursor inside the same pane lifetime")
+    harness.send(activity(SECOND, item_id="another-agent"))
+    harness.send(turn(SECOND, method="turn/started", turn_id="second-turn"))
+    harness.send(turn(method="turn/started", turn_id="first-turn"))
+    view = AgentObserverView(root_thread_id=uuid.UUID(ROOT), initial_event={})
+    for event in view.accept_observer_state_snapshot(harness.snapshots[-1]):
+        view.accept_app_server_event(event)
+    assert view.target_thread_ids == {FIRST, SECOND}
+    assert view.after_event_id == first_cursor

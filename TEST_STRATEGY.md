@@ -36,3 +36,9 @@ Use `--durations=20` to record where pytest spent time.
 Even `-m 'not live_startup'` runs thousands of tests, including real processes.
 On this checkout that coverage run took **7m 02s**. A focused set of 190
 contract, routing, display and trace checks took **3.44s**.
+
+The 3,947-case live coverage run on Codex 0.177.3 took **11m 20s**, including
+three prompt timeouts. The slowest passing checks were managed startup and
+session adoption (62s), retained runtime upgrade (39s) and stalled terminal
+output (35s). The three prompt cases took 22s combined on a focused coverage
+rerun once the fixture sent Enter separately from the typing burst.

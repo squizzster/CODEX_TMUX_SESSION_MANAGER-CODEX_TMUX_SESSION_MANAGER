@@ -5,12 +5,14 @@ import json
 import sqlite3
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from rodex.agent_trace import StatefulAgentTraceNormalizer, normalize_rollout_trace
 from rodex.agent_trace_commands import _safe_event_body, execute_agent_trace_command
 from rodex.errors import RodexLaunchError
+from rodex.reasoning_summaries import summary_turns
 from rodex_registry import (
     RodexRuntimeId,
     RodexSessionStatisticsConflictError,
@@ -41,6 +43,108 @@ REPLACEMENT_THREAD_ID = uuid.UUID("01a00654-f2bc-7a30-834a-a5f886a65f84")
 TURN_A_ID = "00000000-0000-7000-8000-00000000000a"
 TURN_B_ID = "00000000-0000-7000-8000-00000000000b"
 ITEM_A_ID = "00000000-0000-7000-8000-0000000000aa"
+
+
+def test_summary_snapshot_tracks_applied_settings_and_only_includes_public_sections():
+    def event(kind, **fields):
+        return {"type": "event_msg", "payload": {"type": kind, **fields}}
+
+    records = [
+        event("task_started", turn_id=TURN_A_ID),
+        event("thread_settings_applied", thread_settings={"reasoning_summary": "auto"}),
+        event("item_completed", item={"type": "Reasoning", "id": "empty", "summary_text": [], "raw_content": ["secret"]}),
+        event("task_complete", turn_id=TURN_A_ID),
+        event("thread_settings_applied", thread_settings={"reasoning_summary": "detailed"}),
+        event("task_started", turn_id=TURN_B_ID),
+        {"type": "turn_context", "payload": {"turn_id": TURN_B_ID, "summary": "none"}},
+        event("item_completed", item={"type": "Reasoning", "id": "both", "summary_text": ["Checking"]}),
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "reasoning",
+                "id": "both",
+                "summary": [
+                    {"type": "summary_text", "text": "Checking"},
+                    {"type": "raw", "text": "secret"},
+                    {"type": "summary_text", "text": "gAAAAsecret"},
+                ],
+                "encrypted_content": "secret",
+                "content": ["secret"],
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {"type": "reasoning", "id": "new", "summary": [{"type": "summary_text", "text": "Tested"}]},
+        },
+        event("agent_message", message="secret"),
+    ]
+    turns = summary_turns(records, limit=2)
+    assert turns == [
+        {
+            "codex_turn_id": TURN_A_ID,
+            "applied_reasoning_summary": "auto",
+            "reasoning_items": 1,
+            "items_with_summary": 0,
+            "summaries": [],
+        },
+        {
+            "codex_turn_id": TURN_B_ID,
+            "applied_reasoning_summary": "detailed",
+            "reasoning_items": 2,
+            "items_with_summary": 2,
+            "summaries": ["Checking", "Tested"],
+        },
+    ]
+    assert summary_turns(records, limit=1) == turns[-1:]
+
+
+@pytest.mark.parametrize("conflict", [["--follow"], ["--include-bodies"], ["--after", str(THREAD_ID)]])
+def test_summary_snapshot_does_not_mix_with_other_trace_modes(tmp_path, conflict):
+    with pytest.raises(RodexLaunchError, match="separate snapshot"):
+        execute_agent_trace_command(["_trace", "worker", "--summaries", *conflict], tmp_path / "unused.sqlite3")
+
+
+def test_summary_snapshot_checks_the_current_root_prefix_and_flags_new_bytes(tmp_path, capsys, monkeypatch):
+    database = tmp_path / "rodex.sqlite3"
+    session = create_a_rodex_session(database, codex_session_id=THREAD_ID)
+    rollout = tmp_path / "rollout.jsonl"
+    prefix = _content(
+        {"type": "event_msg", "payload": {"type": "task_started", "turn_id": TURN_A_ID}},
+        {
+            "type": "response_item",
+            "payload": {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Public"}]},
+        },
+    )
+    rollout.write_bytes(
+        prefix
+        + _content(
+            {
+                "type": "response_item",
+                "payload": {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Pending"}]},
+            }
+        )
+    )
+    root = SimpleNamespace(
+        thread_depth=0,
+        codex_thread_id=THREAD_ID,
+        rollout_file_path=str(rollout),
+        analyzed_size_bytes=len(prefix),
+        analyzed_prefix_sha256=hashlib.sha256(prefix).hexdigest(),
+        verified_at_utc="2026-12-12T01:00:00Z",
+    )
+    monkeypatch.setattr(
+        "rodex.agent_trace_commands.list_rodex_session_codex_threads", lambda *_: [SimpleNamespace(thread_depth=1), root]
+    )
+    args = ["_trace", session.cool_name, "--summaries"]
+    execute_agent_trace_command(args, database)
+    report = json.loads(capsys.readouterr().out)
+    assert report["has_unverified_tail"]
+    assert report["turns"][0]["summaries"] == ["Public"]
+    assert report["turns"][0]["applied_reasoning_summary"] is None
+    rollout.write_bytes(prefix.replace(b"Public", b"Tamper"))
+    with pytest.raises(RodexLaunchError, match="prefix changed"):
+        execute_agent_trace_command(args, database)
+    assert capsys.readouterr().out == ""
 
 
 def _content(*records: dict[str, object]) -> bytes:

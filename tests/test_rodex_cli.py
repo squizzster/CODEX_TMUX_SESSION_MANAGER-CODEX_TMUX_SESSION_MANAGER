@@ -4910,6 +4910,26 @@ def test_force_old_on_current_version_uses_normal_attach_without_restarting(
     assert lookup_rodex_runtime_registration(1, database).runtime_id == RUNTIME_ID
 
 
+def test_detailed_refuses_live_then_resumes_same_thread_with_launch_override(
+    tmp_path, monkeypatch, executing_user: RodexSessionsUserIdentity
+):
+    database = tmp_path / "rodex.sqlite3"
+    monkeypatch.setattr("cool_name.functions.coolname.generate_slug", lambda _count: "automatic-beluga")
+    monkeypatch.setattr("rodex.cli.shutil.which", available_prerequisite)
+    create_exact_controlled_session(database, tmp_path, executing_user)
+    launcher = StubLauncher(tmp_path)
+    arguments = ["automatic-beluga", "--detailed"]
+    with pytest.raises(RodexLaunchError, match="/exit"):
+        run(arguments, database_path=database, launcher=launcher)
+    assert launcher.started == launcher.stopped == launcher.attached == []
+    launcher.live = False
+    assert run(arguments, database_path=database, launcher=launcher) == 0
+    assert launcher.started == [
+        (Path.cwd(), ["--config", 'model_reasoning_summary="detailed"', "resume", str(CODEX_SESSION_ID)])
+    ]
+    assert lookup_codex_session_id_from_a_rodex_sessions_id(1, database) == CODEX_SESSION_ID
+
+
 def test_force_old_never_recreates_a_runtime_that_has_exited(
     tmp_path, monkeypatch, executing_user: RodexSessionsUserIdentity
 ):

@@ -38,19 +38,20 @@ class FixtureModel(BaseHTTPRequestHandler):
                 current_turn_start = index + 1
         turn_input = turn_input[current_turn_start:]
         completed = any(item.get("type") == "function_call_output" for item in turn_input)
+        response_number = len(self.server.requests)
         if completed:
             item = {
-                "id": "msg_1",
+                "id": f"msg_{response_number}",
                 "type": "message",
                 "role": "assistant",
                 "status": "completed",
-                "content": [{"type": "output_text", "text": "Fixture command completed.", "annotations": []}],
+                "content": [{"type": "output_text", "text": self.server.completion_text, "annotations": []}],
             }
         else:
             item = {
-                "id": "fc_1",
+                "id": f"fc_{response_number}",
                 "type": "function_call",
-                "call_id": "call_1",
+                "call_id": f"call_{response_number}",
                 "name": "exec_command",
                 "arguments": json.dumps(self.server.tool_input),
             }
@@ -58,7 +59,7 @@ class FixtureModel(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         response = {
-            "id": "resp_1",
+            "id": f"resp_{response_number}",
             "object": "response",
             "model": "gpt-5.4",
             "status": "completed",
@@ -71,6 +72,32 @@ class FixtureModel(BaseHTTPRequestHandler):
             {"type": "response.output_item.done", "output_index": 0, "item": item},
             {"type": "response.completed", "response": response},
         ]
+        if not completed and self.server.summary is not None:
+            reasoning = {
+                "id": f"rs_fixture_{response_number}",
+                "type": "reasoning",
+                "summary": [{"type": "summary_text", "text": self.server.summary}],
+            }
+            response["output"].insert(0, reasoning)
+            events[1]["output_index"] = events[2]["output_index"] = 1
+            events[1:1] = [
+                {"type": "response.output_item.added", "output_index": 0, "item": {**reasoning, "summary": []}},
+                {
+                    "type": "response.reasoning_summary_part.added",
+                    "output_index": 0,
+                    "item_id": reasoning["id"],
+                    "summary_index": 0,
+                    "part": {"type": "summary_text", "text": ""},
+                },
+                {
+                    "type": "response.reasoning_summary_text.delta",
+                    "output_index": 0,
+                    "item_id": reasoning["id"],
+                    "summary_index": 0,
+                    "delta": self.server.summary,
+                },
+                {"type": "response.output_item.done", "output_index": 0, "item": reasoning},
+            ]
         for event in events:
             self.wfile.write(("event: " + event["type"] + "\ndata: " + json.dumps(event) + "\n\n").encode())
             self.wfile.flush()
@@ -85,6 +112,8 @@ class NativePolicyFixture:
         self.codex_home.mkdir(mode=0o700)
         self.model = ThreadingHTTPServer(("127.0.0.1", 0), FixtureModel)
         self.model.requests = []
+        self.model.completion_text = "Fixture command completed."
+        self.model.summary = None
         self.model.tool_input = {"cmd": "find . -maxdepth 0 -print", "yield_time_ms": 1000}
         self.worker = threading.Thread(target=self.model.serve_forever, daemon=True)
         self.worker.start()

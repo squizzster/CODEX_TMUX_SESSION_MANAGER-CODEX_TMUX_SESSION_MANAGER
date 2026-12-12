@@ -38,7 +38,8 @@ timeout. Storage relocation is an
 ## Terminal settings
 
 The `/rodex` menu selects `dark` (the default native screen) or `light` (root-thread
-`agentMessage` commentary only); `dusk` is a reserved placeholder. `light` is a
+`agentMessage` commentary and [public reasoning summaries](CLI.md#detailed-reasoning-summaries)).
+`dusk` is a reserved placeholder. `light` is a
 content filter: final answers, `partial_answer`, tool bodies, and child messages are
 not its transcript items. The native composer/control region stays available, and
 unknown modal states, including approvals, fall back to native rendering. Selection

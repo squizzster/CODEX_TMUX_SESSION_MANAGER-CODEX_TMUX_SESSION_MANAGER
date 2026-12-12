@@ -183,6 +183,57 @@ def test_force_old_does_not_intercept_codex_commands_options_values_or_literal_p
     assert invocation.codex_invocation.arguments == tuple(arguments)
 
 
+@pytest.mark.parametrize("prefix", [[], ["resume"]])
+def test_detailed_only_consumes_the_suffix_of_an_owned_selector(tmp_path, prefix):
+    trace = []
+    arguments = [*prefix, "worker", "--detailed"]
+    assert _pipeline(tmp_path, trace, selected_session=OwnedSessionSelection("worker", 41)).execute(arguments) == 0
+    assert trace[-1][1] == OwnedSessionSelection("worker", 41, detailed=True)
+    trace.clear()
+    assert _pipeline(tmp_path, trace).execute(arguments) == 17
+    assert trace[-1] == ("codex", "/bin/codex", tuple(arguments))
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["exec", "--detailed"],
+        ["review", "worker", "--detailed"],
+        ["resume", "worker", "prompt", "--detailed"],
+        ["resume", "--last", "--detailed"],
+        ["--remote", "unix:///tmp/no.sock", "--detailed"],
+        ["--model", "--detailed"],
+        ["--config", "--detailed"],
+        ["--config", "x=true", "worker", "--detailed"],
+        ["--image", "worker", "--detailed"],
+        ["--unknown", "worker", "--detailed"],
+        ["--detailed=true"],
+        ["worker", "--force-old", "--detailed"],
+        ["worker", "--detailed", "--detailed"],
+        ["--detailed", "exec"],
+    ],
+)
+def test_detailed_preserves_native_argv_without_selector_lookup(tmp_path, arguments):
+    trace = []
+    assert _pipeline(tmp_path, trace, selected_session=OwnedSessionSelection("worker", 41)).execute(arguments) == 17
+    assert trace == [("resolve_executable", "codex"), ("codex", "/bin/codex", tuple(arguments))]
+
+
+@pytest.mark.parametrize(
+    "arguments,expected",
+    [
+        (["--detailed"], ("--config", 'model_reasoning_summary="detailed"')),
+        (["--", "--detailed"], ("--", "--detailed")),
+        (["--model=--detailed"], ("--model=--detailed",)),
+        (["explain --detailed"], ("explain --detailed",)),
+    ],
+)
+def test_detailed_launch_preserves_literals(tmp_path, arguments, expected):
+    trace = []
+    assert _pipeline(tmp_path, trace).execute(arguments) == 29
+    assert trace[-1][:2] == ("managed_codex", expected)
+
+
 def _pipeline(
     tmp_path: Path,
     trace: list[object],

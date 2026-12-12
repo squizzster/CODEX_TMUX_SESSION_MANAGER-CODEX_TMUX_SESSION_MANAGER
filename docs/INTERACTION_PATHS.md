@@ -325,6 +325,9 @@ composites without feeding its own frames back into that native screen. Preserve
   and disable local reconstruction and composer interception.
 - [`SessionPresentationPipeline`](../src/rodex/presentation_policy.py) identity:
   deltas inherit the exact started item and `thread/read` uses request correlation.
+  Light renders `item/reasoning/summaryTextDelta` sections for a started reasoning
+  item. Its completed `summary` replaces streamed text. Raw reasoning deltas
+  and content fields are excluded. Native Codex retains its own rendering.
   Keep hidden semantic history without rebuilding/waking an unused native-policy view;
   invalidate on selected item/event/selector eviction as well as new text.
 - Managed sessions restore correlated history on a worker. The gateway can keep
@@ -465,6 +468,10 @@ Committed analytics wakes bounded indexed observer reads; no trace-polling timer
 needed. Presentation includes only active/terminal-pending exact turns.
 
 ## Effect audit
+
+[`_show_summaries`](../src/rodex/agent_trace_commands.py) owns the explicit
+`_trace --summaries` JSON result on stdout. It reads the authenticated current
+root log without changing the database or sending model input.
 
 [`EFFECT_OWNERS`](../tests/adversarial/test_interaction_path_ownership.py) is the
 executable per-function inventory of terminal writes, socket sends, process execution,

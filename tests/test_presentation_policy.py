@@ -118,6 +118,49 @@ def test_revision_is_a_cheap_change_token_and_subscribers_receive_only_real_chan
     assert wakes == [1]
 
 
+def test_light_only_streams_public_summary_sections_and_replaces_them_on_completion():
+    view = SessionPresentationPipeline(initial_policy="light")
+    view.bind_root_thread(ROOT)
+    item = {"type": "reasoning", "id": "rs_1", "summary": [], "content": ["raw body"], "text": "untyped body"}
+    view.observe_protocol_output(item_event("item/started", item))
+
+    def send(method, text, index=0):
+        view.observe_protocol_output(
+            {
+                "method": "item/reasoning/" + method,
+                "params": {"threadId": ROOT, "turnId": "turn-1", "itemId": "rs_1", "summaryIndex": index, "delta": text},
+            }
+        )
+
+    send("textDelta", "raw body")
+    send("summaryTextDelta", "invalid body", -1)
+    view.observe_protocol_output(item_event("item/completed", {"id": "rs_1", "text": "untyped body"}))
+    assert view.snapshot().items == ()
+    send("summaryTextDelta", "Checking ")
+    send("summaryTextDelta", "state")
+    send("summaryTextDelta", "Next step", 1)
+    assert [i.text for i in view.snapshot().items] == ["Checking state\n\nNext step"]
+    view.observe_protocol_output(item_event("item/completed", {**item, "summary": ["Verified", "Ready"]}))
+    view.observe_protocol_output(item_event("item/completed", {**item, "summary": ["child body"]}, thread_id=CHILD))
+    send("summaryTextDelta", "late body", 1)
+    assert [i.text for i in view.snapshot().items] == ["Verified\n\nReady"]
+    assert "raw body" not in repr(view.snapshot())
+    assert "untyped body" not in repr(view.snapshot())
+
+
+def test_empty_reasoning_history_does_not_evict_visible_text_from_bulk_restore():
+    view = SessionPresentationPipeline(initial_policy="light")
+    view.observe_protocol_input({"id": 7, "method": "thread/read"})
+    items = [{"type": "reasoning", "id": f"empty-{i}", "summary": [], "content": ["private"]} for i in range(1300)]
+    items[0] = {"type": "reasoning", "id": "rs", "summary": ["Public summary"], "content": ["private"]}
+    items[1] = {"type": "agentMessage", "id": "comment", "phase": "commentary", "text": "Progress"}
+    turns = [{"id": str(i), "items": items[i : i + 200]} for i in range(0, len(items), 200)]
+    view.observe_protocol_output({"id": 7, "result": {"thread": {"id": ROOT, "turns": turns}}})
+    view.bind_root_thread(ROOT)
+    assert [i.text for i in view.snapshot().items] == ["Public summary", "Progress"]
+    assert "private" not in repr(view.snapshot())
+
+
 def test_native_view_keeps_history_without_waking_and_reveals_it_on_policy_change():
     presentation = SessionPresentationPipeline()
     wakes = []

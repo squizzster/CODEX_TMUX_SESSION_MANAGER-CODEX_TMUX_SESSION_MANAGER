@@ -167,7 +167,10 @@ class TerminalSurfaceRenderer:
         transcript_rows = max(0, composer_row - 2)
         transcript = (
             self._semantic_text_lines(
-                tuple(item.text for item in self._presentation.items),
+                tuple(
+                    f"Reasoning summary · {item.text}" if item.item_type == "reasoning" else item.text
+                    for item in self._presentation.items
+                ),
                 screen.columns - 1,
             )[-transcript_rows:]
             if transcript_rows

@@ -162,7 +162,7 @@ def test_shared_command_menu_highlights_selected_row_then_confirms_configured_op
     config = INPUT_INTERCEPTORS[0].argument_menu
     assert screen.display[4].rstrip() == config.heading
     assert screen.display[5].rstrip() == config.subheading
-    assert screen.display[7].rstrip() == "\u203a 1. light   display commentary only"
+    assert screen.display[7].rstrip() == "\u203a 1. light   display commentary and reasoning summaries"
     assert screen.display[8].rstrip() == "  2. dark    display the normal Codex interface"
     assert screen.display[9].rstrip() == "  3. dusk    Dusky one"
     assert screen.display[11].rstrip() == ARGUMENT_MENU_FOOTER

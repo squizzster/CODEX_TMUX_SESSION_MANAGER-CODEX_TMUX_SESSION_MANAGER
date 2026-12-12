@@ -24,6 +24,8 @@ rodex -- 'resume'
 rodex SESSION
 rodex resume SESSION
 rodex SESSION --force-old
+rodex --detailed
+rodex SESSION --detailed
 rodex _detach SESSION
 ```
 
@@ -45,6 +47,39 @@ rodex _detach SESSION
   not a promise to intercept every later Codex option. Exact underscore commands are local.
 
 Routing authority: [`UnifiedRodexApplicationPipeline`](../src/rodex/application_pipeline.py).
+
+## Detailed reasoning summaries
+
+Run `rodex --detailed` for a new session. To resume an existing session, exit
+Codex with `/exit` and wait for the shell prompt. Detaching leaves the runtime
+alive. From the intended workspace, run either of these forms.
+
+```bash
+rodex SESSION --detailed
+rodex resume SESSION --detailed
+```
+
+Rodex supplies `model_reasoning_summary="detailed"` to that Codex launch. Model
+and reasoning effort keep their normal settings. A live session refuses the
+flag without stopping or changing the runtime. Use `rodex SESSION` to reattach.
+The suffix is consumed only for a recognized Rodex selector. Other native
+commands, unmatched selectors and option values keep their original arguments.
+`rodex -- --detailed` supplies literal prompt text.
+
+Codex controls the default terminal view. Use `/rodex light` to see labeled
+public summaries alongside commentary and `/rodex dark` to return to Codex.
+The provider can supply just a heading or no text. After a turn, check what
+Codex saved with a main-thread snapshot.
+
+```bash
+rodex _trace SESSION --summaries --limit 3
+```
+
+The JSON includes the last applied summary setting for each turn, reasoning
+item counts and any public summaries. A null setting means no applied setting
+was observed. The limit selects the latest turns, defaulting to 200.
+`has_unverified_tail` means newer log bytes were excluded from this snapshot.
+Check `rodex _stats-status SESSION` if the checkpoint stops advancing.
 
 ## Command-policy check
 

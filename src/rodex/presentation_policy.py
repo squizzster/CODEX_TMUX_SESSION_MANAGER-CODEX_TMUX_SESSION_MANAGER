@@ -17,6 +17,7 @@ from functools import lru_cache
 from threading import RLock
 from typing import Final, Protocol, TypeAlias
 
+from .agent_trace_privacy import contains_codex_encrypted_value
 from .app_server_contract import CODEX_APP_SERVER
 from .interaction_pipeline import (
     DeliveryStatus,
@@ -26,6 +27,7 @@ from .interaction_pipeline import (
     InteractionTarget,
     SessionInteractionPipeline,
 )
+from .reasoning_summaries import SUMMARY_DELTA, public_summary_text
 
 PRESENTATION_POLICY_TARGET: Final = "presentation-policy"
 PRESENTATION_EVENT_HISTORY_LIMIT: Final = 512
@@ -73,6 +75,7 @@ class ProtocolPresentationEvent:
     phase: str | None = None
     status: str | None = None
     text: str | None = None
+    summary_index: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,8 +129,12 @@ PRESENTATION_POLICIES: Final = (
                 item_types=frozenset({"agentMessage"}),
                 phases=frozenset({"commentary"}),
             ),
+            PresentationEventSelector(
+                methods=frozenset({SUMMARY_DELTA, "item/completed"}),
+                item_types=frozenset({"reasoning"}),
+            ),
         ),
-        heading="RODEX LIGHT  commentary only",
+        heading="RODEX LIGHT  commentary and reasoning summaries",
     ),
 )
 
@@ -177,6 +184,7 @@ class _AccumulatedItemText:
     status: str | None
     text: str = ""
     complete: bool = False
+    summary_index: int | None = None
     selector_events: deque[ProtocolPresentationEvent] = field(
         default_factory=lambda: deque(maxlen=PRESENTATION_ITEM_SELECTOR_HISTORY_LIMIT)
     )
@@ -391,6 +399,17 @@ class SessionPresentationPipeline:
             prior_item_type, prior_phase = self._item_identities[item_key]
             item_type = item_type or prior_item_type
             phase = phase or prior_phase
+        summary_index = None
+        if raw_method.startswith("item/reasoning/"):
+            if raw_method != SUMMARY_DELTA or item_type != "reasoning":
+                return None
+            summary_index = params.get("summaryIndex")
+            if type(summary_index) is not int or summary_index < 0:
+                return None
+        elif item_type == "reasoning" and (
+            raw_method not in {"item/started", "item/completed"} or item.get("type") != "reasoning"
+        ):
+            return None
         return ProtocolPresentationEvent(
             sequence=self._sequence,
             method=raw_method,
@@ -402,6 +421,7 @@ class SessionPresentationPipeline:
             phase=phase,
             status=_event_status(params, item),
             text=_event_text(raw_method, params, item),
+            summary_index=summary_index,
         )
 
     def _remember_item_identity(self, event: ProtocolPresentationEvent) -> None:
@@ -502,8 +522,8 @@ class SessionPresentationPipeline:
             for item in reversed(items):
                 if not isinstance(item, dict) and not isinstance(item, Mapping):
                     continue
-                text = item.get("text")
-                if not isinstance(text, str):
+                text = _event_text("item/completed", {}, item)
+                if text is None:
                     continue
                 item_id = _bounded_optional_text(item.get("id"))
                 item_type = _bounded_optional_text(item.get("type"))
@@ -517,7 +537,11 @@ class SessionPresentationPipeline:
                     continue
                 phase = _bounded_optional_text(item.get("phase"))
                 status = _bounded_optional_text(item.get("status"))
-                include_text = admitted < PRESENTATION_ITEM_TEXT_HISTORY_LIMIT and admits(item_type, phase, status)
+                include_text = (
+                    admitted < PRESENTATION_ITEM_TEXT_HISTORY_LIMIT
+                    and (item_type != "reasoning" or bool(text))
+                    and admits(item_type, phase, status)
+                )
                 if include_text:
                     admitted += 1
                 if count <= tail or include_text:
@@ -532,7 +556,7 @@ class SessionPresentationPipeline:
                             item_type=item_type,
                             phase=phase,
                             status=status,
-                            text=text[:PRESENTATION_TEXT_LIMIT_CHARS],
+                            text=text,
                         )
                     )
         self._sequence += count
@@ -580,7 +604,7 @@ class SessionPresentationPipeline:
         visible_eviction = False
         admitted = self._admitted_by_any_semantic_policy(event)
         if item_text is None:
-            if not admitted:
+            if not admitted or (event.item_type == "reasoning" and not event.text):
                 return False
             item_text = _AccumulatedItemText(
                 event.thread_id,
@@ -602,9 +626,16 @@ class SessionPresentationPipeline:
         if event.turn_id is not None:
             item_text.turn_id = event.turn_id
         if event.kind == PresentationEventKind.ITEM_DELTA and event.text:
+            text = event.text
+            if event.summary_index is not None:
+                if item_text.complete:
+                    return False
+                if item_text.text and item_text.summary_index != event.summary_index:
+                    text = "\n\n" + text
+                item_text.summary_index = event.summary_index
             remaining = PRESENTATION_TEXT_LIMIT_CHARS - len(item_text.text)
             if remaining > 0:
-                item_text.text += event.text[:remaining]
+                item_text.text += text[:remaining]
         elif event.method == "item/completed":
             if event.text is not None:
                 item_text.text = event.text
@@ -662,6 +693,15 @@ def _bounded_optional_text(value: object, limit: int = PRESENTATION_FIELD_LIMIT_
 
 
 def _event_text(method: str, params: Mapping[str, object], item: Mapping[str, object]) -> str | None:
+    if method == SUMMARY_DELTA:
+        delta = params.get("delta")
+        if not isinstance(delta, str) or contains_codex_encrypted_value(delta):
+            return None
+        return delta[:PRESENTATION_TEXT_LIMIT_CHARS]
+    if item.get("type") == "reasoning":
+        if method != "item/completed":
+            return None
+        return public_summary_text(item.get("summary"))[:PRESENTATION_TEXT_LIMIT_CHARS]
     value = params.get("delta") if _is_item_delta_method(method) else item.get("text")
     return value[:PRESENTATION_TEXT_LIMIT_CHARS] if isinstance(value, str) else None
 

@@ -17,6 +17,7 @@ EFFECT_OWNERS = {
     "command results": {
         "rodex/agent_trace_commands.py:_show_agents:print",
         "rodex/agent_trace_commands.py:_show_or_follow_trace:print",
+        "rodex/agent_trace_commands.py:_show_summaries:print",
         "rodex/application_pipeline.py:UnifiedRodexApplicationPipeline._execute_help:print",
         "rodex/application_pipeline.py:UnifiedRodexApplicationPipeline._execute_version:print",
         "rodex/cli.py:main:print",

@@ -107,7 +107,7 @@ INPUT_INTERCEPTORS = (
             options=(
                 InterceptionOption(
                     "light",
-                    "display commentary only",
+                    "display commentary and reasoning summaries",
                     ConfiguredInterceptionAction(
                         PRESENTATION_POLICY_TARGET,
                         InteractionOperation.SELECT_PRESENTATION_POLICY,

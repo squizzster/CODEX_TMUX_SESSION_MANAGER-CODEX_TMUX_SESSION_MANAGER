@@ -38,7 +38,7 @@ from rodex_registry import (
     update_rodex_tmux_session_name,
 )
 
-from .command_contract import CREATE_COMMAND, DETACH_COMMAND
+from .command_contract import CREATE_COMMAND, DETACH_COMMAND, DETAILED_CODEX_ARGUMENTS
 from .control import LiveRodexControl
 from .errors import RodexExecutableNotFoundError, RodexLaunchError
 from .human_messages import rodex_session_message
@@ -67,6 +67,7 @@ class OwnedSessionSelection:
     supplied_selector: str
     rodex_sessions_id: int
     force_old: bool = False
+    detailed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -341,6 +342,7 @@ def _open_selected_session(
             codex_available=codex_available,
             configured_codex=configured_codex,
             force_old=selection.force_old,
+            detailed=selection.detailed,
         )
     if detach:
         _print_existing_detached_runtime(
@@ -363,6 +365,7 @@ def _prepare_selected_session(
     codex_available: bool,
     configured_codex: str,
     force_old: bool = False,
+    detailed: bool = False,
 ) -> _PreparedSelectedSession:
     """Resolve or resume one identity while its cross-process transition is locked."""
     names = lookup_rodex_session_names(session_id, database_path)
@@ -449,6 +452,11 @@ def _prepare_selected_session(
 
     upgrade_workspace: Path | None = None
     if active_tmux is not None:
+        if detailed:
+            raise RodexLaunchError(
+                f"session {display_name!r} is still running. Exit Codex with /exit, then run "
+                f"rodex {display_name} --detailed. To reattach unchanged, run rodex {display_name}."
+            )
         upgrade = launcher.prepare_runtime_upgrade(active_tmux)
         if upgrade is not None and force_old:
             record_a_rodex_session_access(session_id, database_path)
@@ -481,12 +489,13 @@ def _prepare_selected_session(
     if not codex_available:
         raise RodexExecutableNotFoundError(f"Codex executable was not found: {configured_codex}")
     replaced_unsaved_codex_identity = False
+    options = DETAILED_CODEX_ARGUMENTS if detailed else ()
     try:
         resumed_runtime, observed_codex_session_id = _start_managed_runtime(
             launcher,
             database_path,
             upgrade_workspace or Path.cwd(),
-            ["resume", str(codex_session_id)],
+            [*options, "resume", str(codex_session_id)],
             rodex_session_id=rodex_session_id,
             rodex_registry_id=registry_id,
         )
@@ -501,7 +510,7 @@ def _prepare_selected_session(
                 launcher,
                 database_path,
                 Path.cwd(),
-                [],
+                list(options),
                 rodex_session_id=rodex_session_id,
                 rodex_registry_id=registry_id,
             )

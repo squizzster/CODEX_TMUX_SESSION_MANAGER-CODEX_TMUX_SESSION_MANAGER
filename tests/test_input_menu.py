@@ -65,7 +65,7 @@ def test_argument_titles_rows_selection_and_escape_are_configured_menu_state():
     assert (view.heading, view.subheading) == (config.heading, config.subheading)
     assert [row.label for row in view.rows] == ["light", "dark", "dusk"]
     assert [row.helper_text for row in view.rows] == [
-        "display commentary only",
+        "display commentary and reasoning summaries",
         "display the normal Codex interface",
         "Dusky one",
     ]

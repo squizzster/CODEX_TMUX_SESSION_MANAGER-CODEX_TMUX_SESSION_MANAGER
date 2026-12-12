@@ -21,12 +21,13 @@ from .agent_trace_privacy import redact_codex_encrypted_text
 from .analytics_source_reader import open_rollout_descriptor
 from .command_contract import AGENTS_COMMAND, TRACE_COMMAND
 from .errors import RodexLaunchError
+from .reasoning_summaries import summary_turns
 
 TRACE_FOLLOW_POLL_SECONDS = 1.0
 TRACE_FOLLOW_MAX_IDLE_POLL_SECONDS = 16.0
 TRACE_DEFAULT_LIMIT = 200
 TRACE_USAGE = (
-    "usage: rodex _trace SESSION_NAME [--follow | --include-bodies] "
+    "usage: rodex _trace SESSION_NAME [--follow | --include-bodies | --summaries] "
     "[--after EVENT_ID] [--limit NUM] [--json] "
     "(--follow is metadata-only; --include-bodies and --json are snapshot-only)"
 )
@@ -53,6 +54,9 @@ def execute_agent_trace_command(arguments: list[str], database_path: Path) -> No
         _show_agents(arguments, session_name, session_id, database_path)
         return
     assert trace_request is not None
+    if trace_request.pop("summaries"):
+        _show_summaries(session_id, session_name, database_path, trace_request["limit"])
+        return
     _show_or_follow_trace(
         session_name,
         session_id,
@@ -89,9 +93,30 @@ def _show_agents(arguments: list[str], session_name: str, session_id: int, datab
     print(json.dumps(payload, indent=2, sort_keys=True), flush=True)
 
 
+def _show_summaries(session_id: int, session_name: str, database_path: Path, limit: int) -> None:
+    threads = list_rodex_session_codex_threads(session_id, database_path)
+    root = next((thread for thread in threads if thread.thread_depth == 0), None)
+    if root is None or _source_prefix_identity(root) is None:
+        raise RodexLaunchError("no verified main-thread log yet. Check rodex _stats-status " + session_name)
+    records, has_unverified_tail = _authenticated_source_records(root)
+    print(
+        json.dumps(
+            {
+                "rodex_session_name": session_name,
+                "codex_thread_id": str(root.codex_thread_id),
+                "verified_at_utc": root.verified_at_utc,
+                "has_unverified_tail": has_unverified_tail,
+                "turns": summary_turns(records.values(), limit),
+            },
+            indent=2,
+        )
+    )
+
+
 def _parse_trace_arguments(arguments: list[str]) -> dict[str, Any]:
     follow = False
     include_bodies = False
+    summaries = False
     as_json = False
     after_event_id: str | None = None
     limit = TRACE_DEFAULT_LIMIT
@@ -103,6 +128,9 @@ def _parse_trace_arguments(arguments: list[str]) -> dict[str, Any]:
             index += 1
         elif option == "--include-bodies" and not include_bodies:
             include_bodies = True
+            index += 1
+        elif option == "--summaries" and not summaries:
+            summaries = True
             index += 1
         elif option == "--json" and not as_json:
             as_json = True
@@ -130,11 +158,14 @@ def _parse_trace_arguments(arguments: list[str]) -> dict[str, Any]:
             index += 2
         else:
             raise RodexLaunchError(TRACE_USAGE)
+    if summaries and (follow or include_bodies or after_event_id is not None):
+        raise RodexLaunchError("--summaries is a separate snapshot. Use --limit N for the latest N turns.")
     if follow and include_bodies:
         raise RodexLaunchError(TRACE_FOLLOW_BODY_ERROR)
     if as_json and follow:
         raise RodexLaunchError("--json snapshot envelopes cannot be combined with --follow")
     return {
+        "summaries": summaries,
         "follow": follow,
         "include_bodies": include_bodies,
         "as_json": as_json,
@@ -246,7 +277,7 @@ def _attach_authenticated_rollout_bodies(
         records = records_by_thread.get(thread_id)
         if records is None:
             source = sources.get(thread_id)
-            records = {} if source is None else _authenticated_source_records(source)
+            records = {} if source is None else _authenticated_source_records(source)[0]
             records_by_thread[thread_id] = records
         record = records.get(int(event["source_record_ordinal"]))
         event["body"] = (
@@ -254,11 +285,11 @@ def _attach_authenticated_rollout_bodies(
         )
 
 
-def _authenticated_source_records(source: Any) -> dict[int, dict[str, Any]]:
-    """Fully authenticate one durable prefix before exposing its selected bodies."""
+def _authenticated_source_records(source: Any) -> tuple[dict[int, dict[str, Any]], bool]:
+    """Authenticate the durable prefix and flag any newer bytes left out of the snapshot."""
     identity = _source_prefix_identity(source)
     if identity is None:
-        return {}
+        return {}, False
     thread_id, path, size, expected_digest = identity
     descriptor = open_rollout_descriptor(path)
     try:
@@ -279,7 +310,7 @@ def _authenticated_source_records(source: Any) -> dict[int, dict[str, Any]]:
         raise RodexLaunchError(f"authenticated rollout prefix changed for thread {source.codex_thread_id}")
     records: dict[int, dict[str, Any]] = {}
     _index_source_records(records, content, line_offset=0, thread_id=thread_id)
-    return records
+    return records, after.st_size > size
 
 
 def _source_prefix_identity(source: Any) -> tuple[str, Path, int, str] | None:

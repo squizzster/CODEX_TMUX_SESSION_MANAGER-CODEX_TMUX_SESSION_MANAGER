@@ -6,6 +6,9 @@ checks are optional. [Architecture](ARCHITECTURE.md) identifies owners;
 
 ## Validation gates
 
+Use the [test strategy](../TEST_STRATEGY.md) for everyday changes. Run these
+full checks before pushing code to the remote.
+
 Run from the project root. [pyproject.toml](../pyproject.toml) owns Ruff, pytest,
 coverage, and build configuration; [conftest.py](../tests/conftest.py) defines the
 live-gate option and [managed-startup tests](../tests/test_managed_startup.py) check
@@ -15,7 +18,7 @@ its prerequisites. No repository CI workflow or Markdown/link checker is configu
 uv sync --locked
 uv run ruff format --check .
 uv run ruff check .
-uv run pytest --require-live-startup --cov --cov-report=term-missing
+uv run pytest --require-live-startup --cov --cov-report=term-missing --durations=20
 uv build
 ```
 

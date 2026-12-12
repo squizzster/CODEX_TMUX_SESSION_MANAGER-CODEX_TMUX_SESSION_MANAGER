@@ -27,6 +27,7 @@ other versions retain native display and terminal-owned replies.
 
 - [Change guide: choose the authoritative owner](DESIGN.md)
 - [Architecture and domain boundaries](docs/ARCHITECTURE.md)
+- [Test strategy for daily work and remote pushes](TEST_STRATEGY.md)
 - [Development checks and verification limits](docs/DEVELOPMENT.md)
 - [Session-control agent instructions](.agents/skills/rodex-session-control/SKILL.md)
 - [Current version and compatibility authorities](VERSION_TRACKER.md)

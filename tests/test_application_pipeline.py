@@ -70,6 +70,7 @@ from rodex_registry import CodexSessionId, parse_codex_session_id
             PipelinePreparation.RUNTIME,
         ),
         (["exec"], ("exec",), CommandRoute.CODEX, PipelinePreparation.DIRECT),
+        (["migrate-nfs-db"], ("migrate-nfs-db",), CommandRoute.CODEX, PipelinePreparation.DIRECT),
         (
             ["resume", "01a081ed-0a6e-7a13-a3e9-062e70df918e"],
             ("resume", "01a081ed-0a6e-7a13-a3e9-062e70df918e"),

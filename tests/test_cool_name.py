@@ -129,7 +129,7 @@ def test_reserved_names_are_case_insensitive_and_automatic_allocation_skips_them
 
     assert CODEX_CLI_0_151_0_COMMAND_TOKENS <= RODEX_RESERVED_WORDS
     assert (
-        frozenset({"alias", "create", "detach", "running", "send", "tail", "wait"})
+        frozenset({"alias", "create", "detach", "running", "send", "tail", "wait", "migrate-nfs-db"})
         == RODEX_RESERVED_WORDS - CODEX_CLI_0_151_0_COMMAND_TOKENS
     )
     assert is_reserved_rodex_name("Alias")

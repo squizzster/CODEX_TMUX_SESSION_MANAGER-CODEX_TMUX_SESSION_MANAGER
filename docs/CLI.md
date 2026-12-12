@@ -44,7 +44,8 @@ rodex _detach SESSION
 - Native subcommands, external remote options, multiple positionals, and uncertain or
   malformed option forms pass through with native streams, signals, and exit status.
   The characterized grammar is [Codex 0.151.0](../src/codex_cli_contract/v0_151_0.py),
-  not a promise to intercept every later Codex option. Exact underscore commands are local.
+  with [confirmed newer command names](../src/codex_cli_contract/__init__.py)
+  reserved for native delegation, including `migrate-nfs-db`. Exact underscore commands are local.
 
 Routing authority: [`UnifiedRodexApplicationPipeline`](../src/rodex/application_pipeline.py).
 

@@ -24,6 +24,7 @@ DISPATCH_STATUS_COMMAND: Final = "_dispatch-status"
 INTERRUPT_COMMAND: Final = "_interrupt"
 RESULT_COMMAND: Final = "_result"
 CREATE_COMMAND: Final = "_create"
+RECOVER_EMPTY_COMMAND: Final = "_recover-empty"
 DETACH_COMMAND: Final = "_detach"
 HELP_COMMAND: Final = "_help"
 VERSION_COMMAND: Final = "_version"
@@ -78,11 +79,19 @@ COMMAND_SPECS: Final = (
         ("_create [NAME] [-- CODEX_ARGS...]", "Create and attach to a managed session."),
     ),
     CommandSpec(
+        RECOVER_EMPTY_COMMAND,
+        CommandRoute.LAUNCH,
+        (
+            "_recover-empty NAME [--detach]",
+            "Allow a fresh thread for a missing, never-used named session with no recorded history.",
+        ),
+    ),
+    CommandSpec(
         DETACH_COMMAND,
         CommandRoute.LAUNCH,
         (
             "_detach [SESSION|CODEX_ARGS...]",
-            "Create, resume, or recover without attaching.",
+            "Create or resume without attaching.",
         ),
     ),
     CommandSpec(RUNNING_COMMAND, CommandRoute.SESSION, ("_running", "List running sessions.")),

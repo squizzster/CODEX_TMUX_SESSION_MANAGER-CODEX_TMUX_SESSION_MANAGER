@@ -20,6 +20,7 @@ from rodex_registry import (
     RodexRegistryId,
     RodexRuntimeId,
     RodexSessionId,
+    codex_root_has_no_recorded_history,
     create_a_rodex_session,
     generate_an_unregistered_rodex_runtime_id_candidate,
     generate_an_unregistered_rodex_session_id_candidate,
@@ -38,7 +39,7 @@ from rodex_registry import (
     update_rodex_tmux_session_name,
 )
 
-from .command_contract import CREATE_COMMAND, DETACH_COMMAND, DETAILED_CODEX_ARGUMENTS
+from .command_contract import CREATE_COMMAND, DETACH_COMMAND, DETAILED_CODEX_ARGUMENTS, RECOVER_EMPTY_COMMAND
 from .control import LiveRodexControl
 from .errors import RodexExecutableNotFoundError, RodexLaunchError
 from .human_messages import rodex_session_message
@@ -68,6 +69,7 @@ class OwnedSessionSelection:
     rodex_sessions_id: int
     force_old: bool = False
     detailed: bool = False
+    recover_empty: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +174,22 @@ class ManagedSessionLifecycle:
         codex_binary: str | None,
         configured_codex: str,
     ) -> int:
+        if arguments[0] == RECOVER_EMPTY_COMMAND:
+            if len(arguments) not in (2, 3) or arguments[2:] not in ([], ["--detach"]):
+                raise RodexLaunchError("usage: rodex _recover-empty NAME [--detach]")
+            name = arguments[1]
+            selection = self.resolve_selector(name, resolved_database)
+            if not isinstance(selection, OwnedSessionSelection) or _parse_canonical_codex_session_selector(name):
+                raise RodexLaunchError("empty recovery requires an existing owned Rodex name")
+            _open_selected_session(
+                replace(selection, recover_empty=True),
+                resolved_database,
+                runtime_launcher,
+                codex_available=codex_binary is not None,
+                configured_codex=configured_codex,
+                detach=len(arguments) == 3,
+            )
+            return 0
         request = _parse_launch_arguments(arguments)
         return self._execute_launch_request(
             request,
@@ -343,6 +361,7 @@ def _open_selected_session(
             configured_codex=configured_codex,
             force_old=selection.force_old,
             detailed=selection.detailed,
+            recover_empty=selection.recover_empty,
         )
     if detach:
         _print_existing_detached_runtime(
@@ -366,6 +385,7 @@ def _prepare_selected_session(
     configured_codex: str,
     force_old: bool = False,
     detailed: bool = False,
+    recover_empty: bool = False,
 ) -> _PreparedSelectedSession:
     """Resolve or resume one identity while its cross-process transition is locked."""
     names = lookup_rodex_session_names(session_id, database_path)
@@ -452,6 +472,8 @@ def _prepare_selected_session(
 
     upgrade_workspace: Path | None = None
     if active_tmux is not None:
+        if recover_empty:
+            raise RodexLaunchError(f"session {display_name!r} is still running. Reattach with rodex {display_name}.")
         if detailed:
             raise RodexLaunchError(
                 f"session {display_name!r} is still running. Exit Codex with /exit, then run "
@@ -488,7 +510,7 @@ def _prepare_selected_session(
 
     if not codex_available:
         raise RodexExecutableNotFoundError(f"Codex executable was not found: {configured_codex}")
-    replaced_unsaved_codex_identity = False
+    replaced_root = None
     options = DETAILED_CODEX_ARGUMENTS if detailed else ()
     try:
         resumed_runtime, observed_codex_session_id = _start_managed_runtime(
@@ -505,6 +527,19 @@ def _prepare_selected_session(
                 f"Rodex session {display_name!r} could not be upgraded: "
                 f"its exact Codex session {codex_session_id} has no saved history"
             ) from error
+        # Native absence is relative to the caller's CODEX_HOME. Even a saved
+        # thread produces this diagnostic when resumed from a different home.
+        no_history = codex_root_has_no_recorded_history(session_id, codex_session_id, database_path)
+        if not recover_empty or not no_history:
+            hint = (
+                f"If this session was never used, run rodex _recover-empty {display_name}."
+                if no_history
+                else "Rodex has recorded history for this session and will not replace it."
+            )
+            raise RodexLaunchError(
+                f"Codex could not find thread {codex_session_id} for {display_name!r}. "
+                f"Check CODEX_HOME and the original saved history. The link is unchanged. {hint}"
+            ) from error
         try:
             resumed_runtime, observed_codex_session_id = _start_managed_runtime(
                 launcher,
@@ -517,10 +552,10 @@ def _prepare_selected_session(
         except RodexRuntimeError as error:
             raise RodexLaunchError(
                 f"Rodex session {display_name!r} is recorded but not running; "
-                f"Codex session {codex_session_id} was not saved and a replacement "
+                f"Codex session {codex_session_id} was not found and a replacement "
                 f"Codex runtime could not be started: {error}"
             ) from error
-        replaced_unsaved_codex_identity = True
+        replaced_root = codex_session_id
     except RodexRuntimeError as error:
         raise RodexLaunchError(
             f"Rodex session {display_name!r} is recorded but not running; "
@@ -528,7 +563,7 @@ def _prepare_selected_session(
         ) from error
     active_tmux = resumed_runtime
     try:
-        if not replaced_unsaved_codex_identity and observed_codex_session_id != codex_session_id:
+        if replaced_root is None and observed_codex_session_id != codex_session_id:
             raise RodexLaunchError(
                 f"Codex resumed an unexpected session: expected {codex_session_id}, observed {observed_codex_session_id}"
             )
@@ -540,7 +575,14 @@ def _prepare_selected_session(
             codex_session_id=observed_codex_session_id,
             runtime_id=resumed_runtime.runtime_id,
             expected_previous_runtime_id=expected_runtime_id,
+            recover_empty_root=replaced_root,
         )
+        if replaced_root is not None:
+            print(
+                f"Rodex recovered {display_name!r} with new thread {observed_codex_session_id} "
+                f"in place of missing thread {replaced_root}.",
+                file=sys.stderr,
+            )
         launcher.confirm_runtime_registration(
             active_tmux,
             session_id,

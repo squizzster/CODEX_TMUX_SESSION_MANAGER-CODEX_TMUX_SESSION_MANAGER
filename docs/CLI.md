@@ -113,8 +113,15 @@ not verify native resume preflight.
 ## Open, detach, and resume
 
 A live selector reattaches only after exact identity verification. An ended runtime
-resumes the saved Codex thread. Only an explicit never-saved-thread response permits
-empty-session recovery with a replacement Codex ID; other failures remain errors.
+resumes the saved Codex thread. If the thread is missing, Rodex keeps the link
+unchanged. Check that `CODEX_HOME` points at the original history before retrying.
+Codex reports the same error for an empty session and a saved session in another home.
+
+For a session you know was never used, `rodex _recover-empty NAME` retries the exact
+thread and allows a fresh Codex ID only if the lookup reports it missing and Rodex
+has no recorded history. Add `--detach` to leave it running without attaching.
+Recovery requires an owned name. It refuses live sessions and reports replacement
+IDs on stderr. An incomplete analytics record alone never authorizes replacement.
 The Rodex identity and permanent name survive. A resumed runtime uses the resumer's
 current working directory, not a permanently pinned original workspace.
 

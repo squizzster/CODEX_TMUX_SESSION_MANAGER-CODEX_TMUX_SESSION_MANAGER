@@ -10,9 +10,11 @@ import pytest
 from rodex_registry import (
     RodexRuntimeId,
     RodexRuntimeIdCollisionError,
+    RodexRuntimeRegistrationRejectedError,
     RodexSessionError,
     RodexSessionsUserIdentity,
     audit_rodex_database_integrity,
+    codex_root_has_no_recorded_history,
     create_a_rodex_session,
     generate_an_unregistered_rodex_runtime_id_candidate,
     initialise_rodex_database,
@@ -611,6 +613,40 @@ def test_runtime_resume_replaces_endpoint_and_access_time_in_one_transaction(
     log = lookup_rodex_session_log(session.rodex_sessions_id, database)
     assert log is not None
     assert log.last_accessed_at_utc == "2030-08-15T18:30:00.000000Z"
+
+
+def test_empty_recovery_rechecks_history_inside_registration(tmp_path):
+    database = tmp_path / "rodex.sqlite3"
+    session = create_a_rodex_session(
+        database,
+        codex_session_id=CODEX_SESSION_ID,
+        tmux_server_socket_path="/tmp/rodex/old.sock",
+        tmux_session_name="automatic-beluga",
+    )
+    session_id = session.rodex_sessions_id
+    assert codex_root_has_no_recorded_history(session_id, CODEX_SESSION_ID, database)
+    before = lookup_rodex_tmux_session(session_id, database)
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "INSERT INTO rodex_sessions_codex_rollout_sources "
+            "(rodex_sessions_id,rodex_sessions_codex_threads_id,rollout_file_path,first_observed_at_utc) "
+            "SELECT rodex_sessions_id,rodex_sessions_codex_threads_id,?,? FROM rodex_sessions_current_codex_threads",
+            (str(tmp_path / "saved.jsonl"), "2026-12-12T00:00:00.000000Z"),
+        )
+    assert not codex_root_has_no_recorded_history(session_id, CODEX_SESSION_ID, database)
+    with pytest.raises(RodexRuntimeRegistrationRejectedError, match="acquired history"):
+        record_a_rodex_session_runtime_resume(
+            session_id,
+            "/tmp/rodex/new.sock",
+            "automatic-beluga",
+            database,
+            codex_session_id=REPLACEMENT_CODEX_SESSION_ID,
+            runtime_id=RodexRuntimeId.generate(),
+            expected_previous_runtime_id=None,
+            recover_empty_root=CODEX_SESSION_ID,
+        )
+    assert lookup_rodex_tmux_session(session_id, database) == before
+    assert lookup_codex_session_id_from_a_rodex_sessions_id(session_id, database) == CODEX_SESSION_ID
 
 
 def test_runtime_recovery_atomically_relinks_the_codex_session_id_and_endpoint(

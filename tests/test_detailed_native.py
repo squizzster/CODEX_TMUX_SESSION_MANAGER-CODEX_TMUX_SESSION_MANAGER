@@ -12,6 +12,58 @@ from test_command_policy_native import await_screen, native_key
 from test_managed_startup import RodexTerminalClient, _stop_fixture_daemon
 
 
+def test_saved_session_survives_resume_from_another_codex_home():
+    if not shutil.which("codex") or not shutil.which("tmux"):
+        pytest.skip("installed Codex and tmux are required")
+    rodex = str(Path(__file__).parents[1] / "rodex")
+    with native_policy_fixture() as native:
+        runtime = Path(native.environment["RODEX_RUNTIME_DIR"])
+        native.model.tool_input = {"cmd": "true"}
+
+        def inspect_thread():
+            return json.loads(
+                subprocess.check_output(
+                    [rodex, "_inspect", name, "--json"],
+                    env=native.environment,
+                    timeout=15,
+                )
+            )["codex"]["thread_id"]
+
+        try:
+            with RodexTerminalClient([rodex], native.environment, native.workspace) as client:
+                name = client.wait_for_attach()
+                await_screen(client, "OpenAI Codex")
+                original = inspect_thread()
+                native_key(client, b"Save a fixture turn")
+                native_key(client, b"\r")
+                await_screen(client, native.model.completion_text)
+                client.detach()
+            _stop_fixture_daemon(runtime)
+            other = native.root / "empty-home"
+            other.mkdir(mode=0o700)
+            (other / "config.toml").write_text(native.configuration)
+            wrong_home = {**native.environment, "CODEX_HOME": str(other)}
+            for args in (["resume", original], [name, "--detailed"], ["_recover-empty", name]):
+                attempt = subprocess.run(
+                    [rodex, *args],
+                    env=wrong_home,
+                    cwd=native.workspace,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    stdin=subprocess.DEVNULL,
+                )
+                assert attempt.returncode == 1, attempt
+                assert original in attempt.stderr and "recorded history" in attempt.stderr, attempt
+            _stop_fixture_daemon(runtime)
+            with RodexTerminalClient([rodex, name], native.environment, native.workspace) as client:
+                assert client.wait_for_attach() == name
+                assert inspect_thread() == original
+                client.detach()
+        finally:
+            _stop_fixture_daemon(runtime)
+
+
 def test_detailed_resume_uses_same_thread_and_requests_public_summaries():
     if not shutil.which("codex") or not shutil.which("tmux"):
         pytest.skip("installed Codex and tmux are required")

@@ -50,9 +50,12 @@ from .identity import (
 from .schema import (
     CODEX_THREADS_TABLE,
     RODEX_RUNTIME_INSTANCES_TABLE,
+    RODEX_SESSIONS_CODEX_ROLLOUT_SOURCES_TABLE,
     RODEX_SESSIONS_CODEX_THREADS_TABLE,
+    RODEX_SESSIONS_CODEX_TURNS_TABLE,
     RODEX_SESSIONS_CURRENT_CODEX_THREADS_TABLE,
     RODEX_SESSIONS_LOG_TABLE,
+    RODEX_SESSIONS_SUBAGENT_SPAWNS_TABLE,
     RODEX_SESSIONS_TABLE,
     RODEX_SESSIONS_USERS_TABLE,
     RODEX_TMUX_SESSIONS_TABLE,
@@ -504,6 +507,34 @@ def record_a_rodex_session_access(
     )
 
 
+def _root_has_no_recorded_history(connection: sqlite3.Connection, session_id: int, expected_root: CodexSessionId) -> bool:
+    if _select_current_codex_session_id(connection, session_id) != expected_root:
+        return False
+    return (
+        connection.execute(
+            f"SELECT 1 FROM {RODEX_SESSIONS_CURRENT_CODEX_THREADS_TABLE} AS root "
+            "WHERE root.rodex_sessions_id = ? "
+            f"AND NOT EXISTS (SELECT 1 FROM {RODEX_SESSIONS_CODEX_ROLLOUT_SOURCES_TABLE} "
+            "WHERE rodex_sessions_codex_threads_id = root.rodex_sessions_codex_threads_id) "
+            f"AND NOT EXISTS (SELECT 1 FROM {RODEX_SESSIONS_CODEX_TURNS_TABLE} "
+            "WHERE rodex_sessions_codex_threads_id = root.rodex_sessions_codex_threads_id) "
+            f"AND NOT EXISTS (SELECT 1 FROM {RODEX_SESSIONS_SUBAGENT_SPAWNS_TABLE} "
+            "WHERE parent_rodex_sessions_codex_threads_id = root.rodex_sessions_codex_threads_id)",
+            (session_id,),
+        ).fetchone()
+        is not None
+    )
+
+
+def codex_root_has_no_recorded_history(
+    session_id: int, expected_root: CodexSessionId, database_path: str | os.PathLike[str]
+) -> bool:
+    """Absence of local evidence is necessary for explicit recovery, never sufficient consent."""
+    _validate_session_id(session_id)
+    with open_rodex_read_transaction(normalise_rodex_database_path(database_path)) as connection:
+        return _root_has_no_recorded_history(connection, session_id, expected_root)
+
+
 def record_a_rodex_session_runtime_resume(
     session_id: int,
     tmux_server_socket_path: str | os.PathLike[str],
@@ -513,6 +544,7 @@ def record_a_rodex_session_runtime_resume(
     codex_session_id: CodexSessionId | str,
     runtime_id: RodexRuntimeId | str,
     expected_previous_runtime_id: RodexRuntimeId | str | None,
+    recover_empty_root: CodexSessionId | None = None,
     accessed_at_utc: datetime | None = None,
 ) -> RodexTmuxSession:
     """Adopt one exact candidate only against its observed durable incarnation.
@@ -583,6 +615,10 @@ def record_a_rodex_session_runtime_resume(
                 "runtime registration lost its expected previous incarnation: "
                 f"expected {expected_runtime_id}, observed {current_runtime_id}"
             )
+        if recover_empty_root is not None and not _root_has_no_recorded_history(
+            connection, session_id, recover_empty_root
+        ):
+            raise RodexRuntimeRegistrationRejectedError("Codex thread changed or acquired history during empty recovery")
         register_codex_root_thread_in_transaction(
             connection,
             session_id,

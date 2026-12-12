@@ -57,9 +57,10 @@ observer projections. Control-client output goes only to its destination, never 
 the primary presentation. Ordinary clients use separate upstream connections; reading
 or mutating does not make a control client the subscribed primary.
 
-The gateway owns the post-send, connection-fenced expansion view; no terminal work
-runs on the forwarding thread. [Prompt submission](PROMPT_SUBMISSION_FLOW.md#one-structured-submission-boundary)
-owns its appearance, limits, expiry, and distinction from native warning notices.
+The gateway paints the temporary preview after forwarding. Once the server confirms
+a matching rewritten message, the proxy changes `clientId` only on the TUI copy of
+`item/completed`. The event tap and projections keep the original frame. Codex owns
+the resulting [native scrollback and recall](PROMPT_SUBMISSION_FLOW.md#native-transcript-and-forwarding-preview).
 
 ### Primary conversation identity
 
@@ -330,8 +331,8 @@ composites without feeding its own frames back into that native screen. Preserve
   fill spare transcript space ahead of recent messages.
   Light renders `item/reasoning/summaryTextDelta` sections only for an open reasoning
   item on the same thread and turn. Its completed `summary` replaces streamed text.
-  Raw reasoning deltas
-  and content fields are excluded. Native Codex retains its own rendering.
+  Raw reasoning deltas and content fields are excluded. Native Codex retains its
+  own rendering.
   Keep hidden semantic history without rebuilding/waking an unused native-policy view;
   invalidate on selected item/event/selector eviction as well as new text.
   The renderer wraps the visible tail and reuses it on composer-only redraws.

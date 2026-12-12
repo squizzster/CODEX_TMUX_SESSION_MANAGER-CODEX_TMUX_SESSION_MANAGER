@@ -17,12 +17,14 @@ Run `uv run pytest -q` with the paths you need. Use `-k` or `::test_name` to nar
 | --- | --- |
 | CLI flags and pass-through | `tests/test_command_contract.py tests/test_application_pipeline.py` |
 | Session selection or resume | `tests/test_rodex_cli.py -k resume` |
+| Prompt rewriting and server echoes | `tests/test_prompt_expansion_display.py tests/test_rodex_protocol_proxy.py` |
 | Display and history | `tests/test_presentation_policy.py tests/test_runtime_presentation.py` |
 | Trace or summary reports | `tests/test_rodex_agent_trace.py` |
 
-For example, `--detailed` needed the affected checks above plus
-`tests/test_detailed_native.py` once the paths worked together. That test runs real
-Codex and tmux against a local model fixture. Repeat it when that path changes.
+For end-to-end verification, use `tests/test_detailed_native.py` for summary
+requests and saved history or `tests/test_prompt_submission_native.py` for prompt
+delivery, scrollback, recall and replay. Both use real Codex and tmux with a
+local model fixture.
 See [test selection](docs/DEVELOPMENT.md#test-selection) for other areas.
 
 ## Before pushing code

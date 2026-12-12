@@ -197,8 +197,10 @@ Repeating the same alias does not retry the announcement.
 - `_events SESSION` follows selected future protocol events as JSON Lines.
 - `_stats`, `_stats-status`, `_agents`, and `_trace` read durable projections without
   requiring a live runtime. Read [analytics coverage limits](ANALYTICS.md#health-and-coverage)
-  before treating them as complete. Trace body expansion is snapshot-only;
-  `--include-bodies` cannot be combined with `--follow`.
+  before treating them as complete. Use `--follow` for metadata and
+  `--include-bodies` for a one-time snapshot. The separate
+  [`--summaries` snapshot](#detailed-reasoning-summaries) selects recent turns
+  with `--limit` and rejects `--after`, `--follow` and `--include-bodies`.
 
 tmux owns scrollback. `Ctrl-b [` enters copy mode and `q` exits. `_mouse SESSION
 inherit` removes only that session's override. Terminal settings are in

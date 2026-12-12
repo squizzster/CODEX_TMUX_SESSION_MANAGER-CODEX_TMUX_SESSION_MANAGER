@@ -10,7 +10,7 @@ are separate identities.
 | --- | --- |
 | Package version and Python minimum | [pyproject.toml](pyproject.toml), [RODEX_VERSION](src/rodex/version.py), [uv.lock](uv.lock) |
 | Codex App Server minimum and stable-version admission | [CODEX_APP_SERVER](src/rodex/app_server_contract.py) |
-| Characterized native CLI grammar | [Codex 0.151.0 grammar](src/codex_cli_contract/v0_151_0.py) |
+| Native CLI routing | [Codex 0.151.0 grammar](src/codex_cli_contract/v0_151_0.py) and [additional reserved native commands](src/codex_cli_contract/__init__.py) |
 | Current wire, storage and projection generations | [Current-contract assertions](tests/test_current_contracts.py) |
 | Invoked installation's effective contracts | `rodex _version`, defined by [command_contract.py](src/rodex/command_contract.py) |
 

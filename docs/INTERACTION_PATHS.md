@@ -140,9 +140,9 @@ not imply monotonically increasing serial retries.
 
 Terminal keyboard input, disconnect, close, root rebinding, or supersession cancels
 pending work through hooks, lock waits, and transport setup until atomic dispatch
-admission. Cancellation cannot undo an admitted request. An external control request
-is not itself a terminal-input cancellation signal; thread state is still checked
-at dispatch. Recovery logs metadata but has no countdown notice or exposed YAML/CLI
+admission. Cancellation cannot undo an admitted request. A different main turn's
+start or completion supersedes recovery even if an external client submitted it
+and the thread returned to idle before dispatch. Recovery logs metadata but has no countdown notice or exposed YAML/CLI
 toggle. This is the explicit model-resubmission exception; generic indeterminate
 mutations are not automatically resent.
 

@@ -138,10 +138,17 @@ class ServerOverloadedRecoveryController:
             self._bind_first_started_thread(event)
             return
         terminal_failure = self._server_overloaded_terminal_failure(event)
-        if terminal_failure is None:
+        if terminal_failure is not None:
+            self._schedule_recovery(*terminal_failure)
             return
-        thread_id, failed_turn_id = terminal_failure
-        self._schedule_recovery(thread_id, failed_turn_id)
+        # Control, queue and other clients can advance the conversation without
+        # terminal input. A later idle snapshot cannot prove the failure is current.
+        if event.get("method") in (CODEX_APP_SERVER.turn_started_method, CODEX_APP_SERVER.turn_completed_method):
+            params = event.get("params")
+            turn = params.get("turn") if isinstance(params, Mapping) else None
+            turn_id = turn.get("id") if isinstance(turn, Mapping) else None
+            if isinstance(turn_id, str) and turn_id:
+                self._cancel_pending("another main turn observed", superseding_turn=(params.get("threadId"), turn_id))
 
     def observe_interaction_outcome(self, record: InteractionRecord) -> None:
         """Cancel pending recovery when the owned terminal reports real keyboard input."""
@@ -336,10 +343,14 @@ class ServerOverloadedRecoveryController:
             f"dispatchId={attempt.dispatch_id} status={result.status.value} detail={detail}"
         )
 
-    def _cancel_pending(self, reason: str) -> None:
+    def _cancel_pending(self, reason: str, *, superseding_turn: tuple[object, str] | None = None) -> None:
         with self._lock:
             if self._closed or self._pending_attempt is None:
                 return
+            if superseding_turn is not None:
+                thread_id, turn_id = superseding_turn
+                if thread_id != self._pending_attempt.thread_id or turn_id == self._pending_attempt.failed_turn_id:
+                    return
             cancelled, cancelled_call = self._clear_pending_locked()
         if cancelled_call is not None:
             cancelled_call.cancel()

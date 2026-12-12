@@ -151,6 +151,10 @@ def test_installed_newer_cli_preserves_the_characterized_forward_contract(
         # terminal. Control/presentation/trace tests pin the existing safe handling.
         # Keep the minimum-version fixture exact and reject any further drift.
         expected["agent_message_phases"] = ["commentary", "final_answer", "partial_answer"]
+    if installed_release >= (0, 177, 3):
+        # The 0.177.3 experimental schema no longer advertises this request.
+        # Rodex never issues it. Keep checking the rest of the exact method set.
+        expected["server_request_methods"].remove("currentTime/read")
     actual = _characterize_schema(schema_root)
     actual["codex_cli_version"] = CODEX_APP_SERVER.minimum_version
     assert actual == expected
@@ -158,6 +162,14 @@ def test_installed_newer_cli_preserves_the_characterized_forward_contract(
     item_completed = _load_schema(schema_root, "v2/ItemCompletedNotification.json")
     definitions = item_completed["definitions"]
     thread_items = {option["title"]: option for option in definitions["ThreadItem"]["oneOf"]}
+    reasoning = thread_items["ReasoningThreadItem"]["properties"]
+    assert reasoning["type"]["enum"] == ["reasoning"]
+    assert reasoning["summary"]["type"] == "array"
+    assert reasoning["summary"]["items"]["type"] == "string"
+    delta = _load_schema(schema_root, "v2/ReasoningSummaryTextDeltaNotification.json")
+    assert {"threadId", "turnId", "itemId", "summaryIndex", "delta"}.issubset(delta["required"])
+    assert delta["properties"]["summaryIndex"]["type"] == "integer"
+    assert delta["properties"]["delta"]["type"] == "string"
     collaboration = thread_items["CollabAgentToolCallThreadItem"]
     activity = thread_items["SubAgentActivityThreadItem"]
     assert collaboration["properties"]["type"]["enum"] == ["collabAgentToolCall"]

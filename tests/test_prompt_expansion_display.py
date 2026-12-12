@@ -138,3 +138,111 @@ def test_large_original_and_multipart_expansion_share_one_bounded_display_budget
     assert expansion.forwarded_text.startswith("a" * 4000 + "\n")
     assert expansion.forwarded_text.endswith("…")
     assert len(expansion.original_text) + len(expansion.forwarded_text) == PROMPT_EXPANSION_MAX_CHARACTERS
+
+
+def echo_request(method, text, rpc_id=7):
+    params = {"threadId": "root", "input": [{"type": "text", "text": text}]}
+    if method == "thread/queue/update":
+        params["queuedSubmissionId"] = "queued"
+    else:
+        params["clientUserMessageId"] = "client"
+    if method == "turn/steer":
+        params["expectedTurnId"] = "turn"
+    return json.dumps({"id": rpc_id, "method": method, "params": params})
+
+
+def echo_event(text="expanded", thread="root", client="client", turn="turn"):
+    return {
+        "method": "item/completed",
+        "params": {
+            "threadId": thread,
+            "turnId": turn,
+            "item": {
+                "type": "userMessage",
+                "id": "saved",
+                "clientId": client,
+                "content": [{"type": "text", "text": text}],
+            },
+        },
+    }
+
+
+@pytest.mark.parametrize("method", ["turn/start", "turn/steer", "thread/queue/add", "thread/queue/update"])
+@pytest.mark.parametrize("fast", [True, False])
+def test_only_confirmed_rewrite_changes_native_client_correlation_once(method, fast):
+    display = PromptExpansionDisplay()
+    source = object()
+    display.bind_source(source)
+    original, sent = echo_request(method, "push"), echo_request(method, "expanded")
+    display.prepare_echo(source, original, sent, "root")
+    assert display.snapshot(0)[0] is None
+    if not fast:
+        display.observe_forwarded(source, original, sent)
+    result = {
+        "turn/start": {"turn": {"id": "turn"}},
+        "turn/steer": {"turnId": "turn"},
+    }.get(method, {"queuedSubmission": {"id": "queued", "clientUserMessageId": "client"}})
+    reply = {"id": 7, "result": result}
+    raw = json.dumps(reply)
+    assert display.native_message(source, raw, reply, "root") is raw
+    event = echo_event()
+    wire = json.dumps(event).encode()
+    changed = display.native_message(source, wire, event, "root")
+    assert isinstance(changed, bytes)
+    local = json.loads(changed)
+    assert local["params"]["item"]["clientId"].startswith("rodex-display-")
+    local["params"]["item"]["clientId"] = "client"
+    assert local == event == json.loads(wire)
+    assert display.native_message(source, wire, event, "root") is wire
+    if fast:
+        display.observe_forwarded(source, original, sent)
+    assert display.snapshot(0)[0] == PromptExpansion("push", "expanded", native_echoed=True)
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "unacknowledged",
+        "error",
+        "wrong_rpc_type",
+        "wrong_thread",
+        "wrong_turn",
+        "wrong_client",
+        "wrong_text",
+        "wrong_binding",
+        "disconnected",
+        "unchanged",
+        "other_method",
+        "wrong_shape",
+    ],
+)
+def test_unconfirmed_messages_are_byte_identical(scenario):
+    display = PromptExpansionDisplay()
+    source = object()
+    display.bind_source(source)
+    before = echo_request("turn/start", "push")
+    after = echo_request("turn/start", "expanded")
+    display.prepare_echo(source, before if scenario != "unchanged" else after, after, "root")
+    reply = {"id": "7" if scenario == "wrong_rpc_type" else 7, "result": {"turn": {"id": "turn"}}}
+    if scenario == "error":
+        reply = {"id": 7, "error": {"code": -32000}}
+    if scenario == "wrong_shape":
+        reply = {"id": 7, "result": {"turnId": "turn"}}
+    if scenario != "unacknowledged":
+        display.native_message(source, json.dumps(reply), reply, "root")
+    if scenario == "disconnected":
+        display.release_source(source)
+        source = object()
+        display.bind_source(source)
+    event = echo_event(
+        **{
+            "wrong_thread": {"thread": "child"},
+            "wrong_client": {"client": "other"},
+            "wrong_turn": {"turn": "newer"},
+            "wrong_text": {"text": "different"},
+        }.get(scenario, {})
+    )
+    if scenario == "other_method":
+        event["method"] = "item/started"
+    wire = json.dumps(event)
+    assert display.native_message(source, wire, event, "other" if scenario == "wrong_binding" else "root") is wire

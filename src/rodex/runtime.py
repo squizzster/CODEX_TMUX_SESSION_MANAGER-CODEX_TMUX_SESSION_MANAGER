@@ -38,6 +38,7 @@ from .app_server_contract import (
     RODEX_RUNTIME_APP_SERVER_CLIENT,
     RODEX_SESSION_CATALOG_APP_SERVER_CLIENT,
 )
+from .command_contract import DETAILED_CODEX_ARGUMENTS
 from .command_policy import POLICY_SOCKET_ENV, CommandPolicyBroker
 from .command_policy_configuration import (
     POLICY_INACTIVE_REASONS,
@@ -3587,6 +3588,8 @@ def _requested_exact_codex_resume(
     codex_arguments: Sequence[str],
 ) -> CodexSessionId | None:
     """Return the Codex session ID from the exact resume form Rodex launches."""
+    if tuple(codex_arguments[: len(DETAILED_CODEX_ARGUMENTS)]) == DETAILED_CODEX_ARGUMENTS:
+        codex_arguments = codex_arguments[len(DETAILED_CODEX_ARGUMENTS) :]
     if len(codex_arguments) != 2 or codex_arguments[0] != "resume":
         return None
     try:

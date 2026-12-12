@@ -37,7 +37,7 @@ user-configured generic content-hook loader.
 | Native delegation | [`cli._exec_codex`](../src/rodex/cli.py); outside managed interaction |
 | Native typing/output | decoder/interceptor → [gateway](../src/rodex/terminal_gateway.py) → child PTY / terminal surface |
 | Managed initial prompt, native Enter, queued or control text | native submission → [structured prompt transformation](PROMPT_SUBMISSION_FLOW.md) → App Server |
-| Changed primary prompt display | successful upstream send → bounded [expansion handoff](../src/rodex/prompt_expansion_display.py) → gateway-owned read-only surface; no extra submission |
+| Changed primary prompt display | [Expansion handoff](../src/rodex/prompt_expansion_display.py) → forwarding preview and correlated native transcript echo with a display-only client ID |
 | App Server frames | [proxy](../src/rodex/protocol_proxy.py) protocol input/output → original destination; primary output → mandatory event tap → auxiliary projections |
 | Main context reaches 70% | exact numeric usage projection → [context threshold controller](../src/rodex/context_threshold_steering.py) → shared interaction pipeline → exact active-turn steer |
 | Native shell command policy | App Server `PreToolUse(Bash)` → [retained helper](../src/rodex/command_policy_hook.py) → [private broker](../src/rodex/command_policy.py) → ordered [find/rg and later policies](FIND_RG_COMMAND_POLICY.md) → native Codex enforcement; then asynchronous [tmux-only status](../src/rodex/command_policy_status.py) |
@@ -57,9 +57,10 @@ observer projections. Control-client output goes only to its destination, never 
 the primary presentation. Ordinary clients use separate upstream connections; reading
 or mutating does not make a control client the subscribed primary.
 
-The gateway owns the post-send, connection-fenced expansion view; no terminal work
-runs on the forwarding thread. [Prompt submission](PROMPT_SUBMISSION_FLOW.md#one-structured-submission-boundary)
-owns its appearance, limits, expiry, and distinction from native warning notices.
+The gateway paints the temporary preview after forwarding. Once the server confirms
+a matching rewritten message, the proxy changes `clientId` only on the TUI copy of
+`item/completed`. The event tap and projections keep the original frame. Codex owns
+the resulting [native scrollback and recall](PROMPT_SUBMISSION_FLOW.md#native-transcript-and-forwarding-preview).
 
 ### Primary conversation identity
 
@@ -140,9 +141,9 @@ not imply monotonically increasing serial retries.
 
 Terminal keyboard input, disconnect, close, root rebinding, or supersession cancels
 pending work through hooks, lock waits, and transport setup until atomic dispatch
-admission. Cancellation cannot undo an admitted request. An external control request
-is not itself a terminal-input cancellation signal; thread state is still checked
-at dispatch. Recovery logs metadata but has no countdown notice or exposed YAML/CLI
+admission. Cancellation cannot undo an admitted request. A different main turn's
+start or completion supersedes recovery even if an external client submitted it
+and the thread returned to idle before dispatch. Recovery logs metadata but has no countdown notice or exposed YAML/CLI
 toggle. This is the explicit model-resubmission exception; generic indeterminate
 mutations are not automatically resent.
 
@@ -323,10 +324,18 @@ composites without feeding its own frames back into that native screen. Preserve
   **3.2a** retains separate emoji occupancy; **3.4** has joined emoji and selector
   expansion. Other versions are logged as unverified, keep native relay and replies,
   and disable local reconstruction and composer interception.
-- [`SessionPresentationPipeline`](../src/rodex/presentation_policy.py) identity:
-  deltas inherit the exact started item and `thread/read` uses request correlation.
+- [`SessionPresentationPipeline`](../src/rodex/presentation_policy.py) correlates
+  history replies with their exact request IDs. Codex can return turns inline on
+  read, resume or fork, or load pages with `thread/turns/list` and `thread/items/list`.
+  Pages inherit the requested thread and sort direction. Older descending pages
+  fill spare transcript space ahead of recent messages.
+  Light renders `item/reasoning/summaryTextDelta` sections only for an open reasoning
+  item on the same thread and turn. Its completed `summary` replaces streamed text.
+  Raw reasoning deltas and content fields are excluded. Native Codex retains its
+  own rendering.
   Keep hidden semantic history without rebuilding/waking an unused native-policy view;
   invalidate on selected item/event/selector eviction as well as new text.
+  The renderer wraps the visible tail and reuses it on composer-only redraws.
 - Managed sessions restore correlated history on a worker. The gateway can keep
   painting the last published view while later live events wait in wire order.
   Distinct historical items only need the recent event and identity windows and
@@ -465,6 +474,10 @@ Committed analytics wakes bounded indexed observer reads; no trace-polling timer
 needed. Presentation includes only active/terminal-pending exact turns.
 
 ## Effect audit
+
+[`_show_summaries`](../src/rodex/agent_trace_commands.py) owns the explicit
+`_trace --summaries` JSON result on stdout. It reads the authenticated current
+root log without changing the database or sending model input.
 
 [`EFFECT_OWNERS`](../tests/adversarial/test_interaction_path_ownership.py) is the
 executable per-function inventory of terminal writes, socket sends, process execution,

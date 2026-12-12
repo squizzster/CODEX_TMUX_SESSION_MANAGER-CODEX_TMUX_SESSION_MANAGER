@@ -455,6 +455,41 @@ def test_semantic_renderer_uses_configured_heading_and_typed_item_text_without_c
     assert "Visible typed output" in visible
 
 
+def test_semantic_redraw_only_wraps_visible_items_when_the_transcript_changes(monkeypatch):
+    from rodex import terminal_surface
+
+    wraps = []
+    wrap = terminal_surface._wrap_cells
+
+    def record(text, *args, **kwargs):
+        wraps.append(text)
+        return wrap(text, *args, **kwargs)
+
+    monkeypatch.setattr(terminal_surface, "_wrap_cells", record)
+    harness = DisplayHarness()
+    harness.native("\x1b[9;1H\u203a draft\x1b[9;8H".encode())
+    item = PresentationItemText("root", "turn", "id", "agentMessage", "commentary", None, "old", True)
+    latest = replace(item, item_id="last", item_type="reasoning", text="one\ntwo\nthree\nfour")
+    items = (item, replace(item, item_id="middle", text="first\nsecond"), latest)
+    view = PresentationSnapshot(1, "light", PresentationSurface.SEMANTIC, "RODEX LIGHT", (), items)
+    harness.present(view)
+    assert [s.rstrip() for s in harness.visible.display[2:8]] == [
+        "  second",
+        "",
+        "• Reasoning summary · one",
+        "  two",
+        "  three",
+        "  four",
+    ]
+    assert wraps == ["Reasoning summary · " + latest.text, "first\nsecond"]
+    wraps.clear()
+    harness.native(b"!")
+    assert wraps == [] and "draft!" in harness.visible.display[8]
+    harness.present(replace(view, revision=2, items=(item,)))
+    assert wraps == ["old"]
+    assert "• old" in harness.visible.display[2]
+
+
 def test_semantic_frame_with_no_transcript_space_does_not_scroll_the_composer():
     harness = DisplayHarness(rows=3)
     harness.native("\x1b[2;1H\u203a prompt\x1b[2;3H".encode())

@@ -192,6 +192,11 @@ encrypted-value classifier/redactor for normalization and expansion. This is
 shape-based filtering, not a guarantee for unknown native schemas or reasoning
 serialized inside otherwise permitted text fields.
 
+The separate [summary snapshot](CLI.md#detailed-reasoning-summaries) rechecks
+the current root's authenticated prefix and reads only public summary text for
+display. It excludes raw reasoning and encrypted fields. Public summaries may
+describe private project work. Treat the output like conversation text.
+
 Analytics reads only authenticated files under its configured root; its resident
 append trust assumption is explicit in [analytics](ANALYTICS.md#source-admission-and-append-work).
 The separate live context follower accepts an absolute exact-thread rollout, reads

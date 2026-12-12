@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from test_command_policy_native import native_key
 from test_managed_startup import RodexTerminalClient, _require_startup_prerequisite, _stop_fixture_daemon
 from websockets.sync.client import unix_connect
 
@@ -139,7 +140,9 @@ def test_real_codex_transforms_model_input_but_preserves_native_recall(tmp_path,
                     compression=None,
                 ) as connection:
                     connection.recv(timeout=5)  # Ready: subscription precedes Enter.
-                    os.write(client.terminal, b"\r")
+                    # A visible draft can still be inside Codex's paste burst.
+                    # Send one distinct Enter, just like the offline PTY test.
+                    native_key(client, b"\r")
                     deadline = time.monotonic() + 15
                     texts = []
                     while time.monotonic() < deadline:

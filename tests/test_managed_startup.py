@@ -515,7 +515,7 @@ def test_installed_rodex_starts_reuses_and_adopts_sessions(
         os.write(client.terminal, b"/rod")
         await_surface(capture, "\u203a /rod")
         os.write(client.terminal, b"\r")
-        await_surface(capture, "display commentary only")
+        await_surface(capture, "display commentary and reasoning summaries")
         os.write(client.terminal, b"\r")
         await_surface(capture, "RODEX LIGHT")
         await_surface(capture, "OpenAI Codex", absent=True)

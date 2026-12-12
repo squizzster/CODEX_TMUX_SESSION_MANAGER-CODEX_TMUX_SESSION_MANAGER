@@ -24,6 +24,8 @@ rodex -- 'resume'
 rodex SESSION
 rodex resume SESSION
 rodex SESSION --force-old
+rodex --detailed
+rodex SESSION --detailed
 rodex _detach SESSION
 ```
 
@@ -42,9 +44,43 @@ rodex _detach SESSION
 - Native subcommands, external remote options, multiple positionals, and uncertain or
   malformed option forms pass through with native streams, signals, and exit status.
   The characterized grammar is [Codex 0.151.0](../src/codex_cli_contract/v0_151_0.py),
-  not a promise to intercept every later Codex option. Exact underscore commands are local.
+  with [confirmed newer command names](../src/codex_cli_contract/__init__.py)
+  reserved for native delegation, including `migrate-nfs-db`. Exact underscore commands are local.
 
 Routing authority: [`UnifiedRodexApplicationPipeline`](../src/rodex/application_pipeline.py).
+
+## Detailed reasoning summaries
+
+Run `rodex --detailed` for a new session. To resume an existing session, exit
+Codex with `/exit` and wait for the shell prompt. Detaching leaves the runtime
+alive. From the intended workspace, run either of these forms.
+
+```bash
+rodex SESSION --detailed
+rodex resume SESSION --detailed
+```
+
+Rodex supplies `model_reasoning_summary="detailed"` to that Codex launch. Model
+and reasoning effort keep their normal settings. A live session refuses the
+flag without stopping or changing the runtime. Use `rodex SESSION` to reattach.
+The suffix is consumed only for a recognized Rodex selector. Other native
+commands, unmatched selectors and option values keep their original arguments.
+`rodex -- --detailed` supplies literal prompt text.
+
+Codex controls the default terminal view. Use `/rodex light` to see labeled
+public summaries alongside commentary and `/rodex dark` to return to Codex.
+The provider can supply just a heading or no text. After a turn, check what
+Codex saved with a main-thread snapshot.
+
+```bash
+rodex _trace SESSION --summaries --limit 3
+```
+
+The JSON includes the last applied summary setting for each turn, reasoning
+item counts and any public summaries. A null setting means no applied setting
+was observed. The limit selects the latest turns, defaulting to 200.
+`has_unverified_tail` means newer log bytes were excluded from this snapshot.
+Check `rodex _stats-status SESSION` if the checkpoint stops advancing.
 
 ## Command-policy check
 
@@ -78,8 +114,15 @@ not verify native resume preflight.
 ## Open, detach, and resume
 
 A live selector reattaches only after exact identity verification. An ended runtime
-resumes the saved Codex thread. Only an explicit never-saved-thread response permits
-empty-session recovery with a replacement Codex ID; other failures remain errors.
+resumes the saved Codex thread. If the thread is missing, Rodex keeps the link
+unchanged. Check that `CODEX_HOME` points at the original history before retrying.
+Codex reports the same error for an empty session and a saved session in another home.
+
+For a session you know was never used, `rodex _recover-empty NAME` retries the exact
+thread and allows a fresh Codex ID only if the lookup reports it missing and Rodex
+has no recorded history. Add `--detach` to leave it running without attaching.
+Recovery requires an owned name. It refuses live sessions and reports replacement
+IDs on stderr. An incomplete analytics record alone never authorizes replacement.
 The Rodex identity and permanent name survive. A resumed runtime uses the resumer's
 current working directory, not a permanently pinned original workspace.
 
@@ -154,8 +197,10 @@ Repeating the same alias does not retry the announcement.
 - `_events SESSION` follows selected future protocol events as JSON Lines.
 - `_stats`, `_stats-status`, `_agents`, and `_trace` read durable projections without
   requiring a live runtime. Read [analytics coverage limits](ANALYTICS.md#health-and-coverage)
-  before treating them as complete. Trace body expansion is snapshot-only;
-  `--include-bodies` cannot be combined with `--follow`.
+  before treating them as complete. Use `--follow` for metadata and
+  `--include-bodies` for a one-time snapshot. The separate
+  [`--summaries` snapshot](#detailed-reasoning-summaries) selects recent turns
+  with `--limit` and rejects `--after`, `--follow` and `--include-bodies`.
 
 tmux owns scrollback. `Ctrl-b [` enters copy mode and `q` exits. `_mouse SESSION
 inherit` removes only that session's override. Terminal settings are in

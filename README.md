@@ -20,13 +20,15 @@ other versions retain native display and terminal-owned replies.
 
 - [Installation, environment discovery and updates](INSTALL.md)
 - [CLI workflows, exit/detach and observation](docs/CLI.md)
+- [Request detailed summaries and inspect what Codex saved](docs/CLI.md#detailed-reasoning-summaries)
 - [Operations, local state and troubleshooting](docs/OPERATIONS.md)
-- [Prompt rules and submission behavior](docs/PROMPT_SUBMISSION_FLOW.md)
+- [Prompt rules](docs/PROMPT_SUBMISSION_FLOW.md) and [how rewrites appear in scrollback](docs/PROMPT_SUBMISSION_FLOW.md#native-transcript-and-forwarding-preview)
 
 ## Develop and automate
 
 - [Change guide: choose the authoritative owner](DESIGN.md)
 - [Architecture and domain boundaries](docs/ARCHITECTURE.md)
+- [Test strategy for daily work and remote pushes](TEST_STRATEGY.md)
 - [Development checks and verification limits](docs/DEVELOPMENT.md)
 - [Session-control agent instructions](.agents/skills/rodex-session-control/SKILL.md)
 - [Current version and compatibility authorities](VERSION_TRACKER.md)

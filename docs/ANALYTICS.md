@@ -185,6 +185,14 @@ not live Codex/tmux/analyzer processes. `_trace --include-bodies` is an explicit
 snapshot re-authentication path; follow is metadata-only. Body privacy and observer
 plaintext limits are in [security](SECURITY.md#content-and-privacy).
 
+`_trace SESSION --summaries` is a separate current-root snapshot. It reuses
+the verified source checkpoint and [turn lifecycle](../src/rodex/rollout_turn_lifecycle.py).
+[`summary_turns`](../src/rodex/reasoning_summaries.py) uses `thread_settings_applied`
+because Codex 0.177.3 sets `turn_context.summary` to a constant `none`. It groups
+the completed item and response record by turn and item ID, retaining a nonempty
+public summary once. Empty items count toward the total. The snapshot requires
+the Codex log and reads its full verified prefix even with a small output limit.
+
 ## Retirement limits
 
 Orderly retirement preserves accepted events on the same worker, allowing five

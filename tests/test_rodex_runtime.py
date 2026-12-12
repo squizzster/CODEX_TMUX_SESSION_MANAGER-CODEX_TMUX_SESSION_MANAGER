@@ -78,6 +78,17 @@ RUNTIME_ID = RodexRuntimeId.parse("0c01ee2ead7240e1")
 PEER_IDENTITY = RuntimePeerIdentity(RUNTIME_ID, "0123456789abcdef0123456789abcdef")
 
 
+def test_exact_resume_recognizes_only_the_detailed_launch_override_and_original_form():
+    thread = uuid.UUID("01a00654-f2bc-7a30-834a-a5f886a65f82")
+    options = ["--config", 'model_reasoning_summary="detailed"']
+    resume = ["resume", str(thread)]
+    assert runtime_module._requested_exact_codex_resume(resume) == thread
+    assert runtime_module._requested_exact_codex_resume([*options, *resume]) == thread
+    assert runtime_module._requested_exact_codex_resume([*options, *resume, "prompt"]) is None
+    assert runtime_module._requested_exact_codex_resume(["--config", "other=true", *resume]) is None
+    assert runtime_module._requested_exact_codex_resume(["--", *options, *resume]) is None
+
+
 def test_runtime_service_releases_transferred_terminal_on_early_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

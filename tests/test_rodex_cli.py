@@ -3176,7 +3176,7 @@ def test_detach_unsaved_name_recovers_identity_without_attaching(
 
     assert (
         run(
-            ["_detach", "automatic-beluga"],
+            ["_recover-empty", "automatic-beluga", "--detach"],
             database_path=database,
             launcher=launcher,  # type: ignore[arg-type]
         )
@@ -3698,14 +3698,43 @@ def test_named_session_transition_lock_rejects_a_symlink(
     assert launcher.attached == []
 
 
-@pytest.mark.parametrize("prefix", [[], ["resume"]], ids=["bare", "explicit-resume"])
+@pytest.mark.parametrize("prefix", [[], ["resume"], ["_detach"]])
 @pytest.mark.parametrize("selector", [str(CODEX_SESSION_ID), "automatic-beluga"])
+def test_missing_thread_never_implies_permission_to_replace_it(tmp_path, monkeypatch, prefix, selector):
+    database = tmp_path / "rodex.sqlite3"
+    monkeypatch.setattr("cool_name.functions.coolname.generate_slug", lambda _count: "automatic-beluga")
+    monkeypatch.setattr("rodex.cli.shutil.which", available_prerequisite)
+    create_a_rodex_session(
+        database,
+        codex_session_id=CODEX_SESSION_ID,
+        tmux_server_socket_path=tmp_path / "stale.sock",
+        tmux_session_name="automatic-beluga",
+    )
+    before = lookup_rodex_runtime_registration(1, database)
+    launcher = StubLauncher(tmp_path)
+    launcher.live = False
+    launcher.start_error = RodexCodexSessionNotFoundError("missing in this home")
+    with pytest.raises(RodexLaunchError, match=r"CODEX_HOME.*_recover-empty"):
+        run([*prefix, selector], database_path=database, launcher=launcher)
+    assert launcher.started == [(Path.cwd(), ["resume", str(CODEX_SESSION_ID)])]
+    assert lookup_rodex_runtime_registration(1, database) == before
+
+
+@pytest.mark.parametrize("args", [[], ["missing"], [str(CODEX_SESSION_ID)], ["missing", "wrong"]])
+def test_empty_recovery_never_treats_unresolved_arguments_as_a_prompt(tmp_path, monkeypatch, args):
+    monkeypatch.setattr("rodex.cli.shutil.which", available_prerequisite)
+    launcher = StubLauncher(tmp_path)
+    database = tmp_path / "unused.sqlite3"
+    with pytest.raises(RodexLaunchError):
+        run(["_recover-empty", *args], database_path=database, launcher=launcher)
+    assert launcher.started == []
+    assert not database.exists()
+
+
 def test_unsaved_codex_session_starts_fresh_and_relinks_the_rodex_identity(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    prefix: list[str],
-    selector: str,
     executing_user: RodexSessionsUserIdentity,
 ) -> None:
     database = tmp_path / "rodex.sqlite3"
@@ -3727,7 +3756,7 @@ def test_unsaved_codex_session_starts_fresh_and_relinks_the_rodex_identity(
 
     assert (
         run(
-            [*prefix, selector],
+            ["_recover-empty", "automatic-beluga"],
             database_path=database,
             launcher=launcher,  # type: ignore[arg-type]
         )
@@ -3753,7 +3782,9 @@ def test_unsaved_codex_session_starts_fresh_and_relinks_the_rodex_identity(
     tmux_link = lookup_rodex_tmux_session(session.rodex_sessions_id, database)
     assert tmux_link is not None
     assert tmux_link.tmux_server_socket_path == str(launcher.runtime.tmux_server_socket_path)
-    assert capsys.readouterr().out == ("Rodex attach [automatic-beluga].\nRodex exited [automatic-beluga].\n")
+    captured = capsys.readouterr()
+    assert captured.out == ("Rodex attach [automatic-beluga].\nRodex exited [automatic-beluga].\n")
+    assert str(CODEX_SESSION_ID) in captured.err and str(REPLACEMENT_CODEX_SESSION_ID) in captured.err
 
 
 def test_non_missing_history_resume_failure_does_not_start_a_replacement(
@@ -3813,7 +3844,7 @@ def test_unsaved_session_remains_linked_to_the_stored_codex_session_id_if_recove
 
     with pytest.raises(RodexLaunchError, match="replacement Codex runtime") as raised:
         run(
-            ["automatic-beluga"],
+            ["_recover-empty", "automatic-beluga"],
             database_path=database,
             launcher=launcher,  # type: ignore[arg-type]
         )
@@ -4908,6 +4939,26 @@ def test_force_old_on_current_version_uses_normal_attach_without_restarting(
     assert len(launcher.attached) == 1
     assert launcher.started == launcher.stopped == []
     assert lookup_rodex_runtime_registration(1, database).runtime_id == RUNTIME_ID
+
+
+def test_detailed_refuses_live_then_resumes_same_thread_with_launch_override(
+    tmp_path, monkeypatch, executing_user: RodexSessionsUserIdentity
+):
+    database = tmp_path / "rodex.sqlite3"
+    monkeypatch.setattr("cool_name.functions.coolname.generate_slug", lambda _count: "automatic-beluga")
+    monkeypatch.setattr("rodex.cli.shutil.which", available_prerequisite)
+    create_exact_controlled_session(database, tmp_path, executing_user)
+    launcher = StubLauncher(tmp_path)
+    arguments = ["automatic-beluga", "--detailed"]
+    with pytest.raises(RodexLaunchError, match="/exit"):
+        run(arguments, database_path=database, launcher=launcher)
+    assert launcher.started == launcher.stopped == launcher.attached == []
+    launcher.live = False
+    assert run(arguments, database_path=database, launcher=launcher) == 0
+    assert launcher.started == [
+        (Path.cwd(), ["--config", 'model_reasoning_summary="detailed"', "resume", str(CODEX_SESSION_ID)])
+    ]
+    assert lookup_codex_session_id_from_a_rodex_sessions_id(1, database) == CODEX_SESSION_ID
 
 
 def test_force_old_never_recreates_a_runtime_that_has_exited(

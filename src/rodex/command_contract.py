@@ -24,6 +24,7 @@ DISPATCH_STATUS_COMMAND: Final = "_dispatch-status"
 INTERRUPT_COMMAND: Final = "_interrupt"
 RESULT_COMMAND: Final = "_result"
 CREATE_COMMAND: Final = "_create"
+RECOVER_EMPTY_COMMAND: Final = "_recover-empty"
 DETACH_COMMAND: Final = "_detach"
 HELP_COMMAND: Final = "_help"
 VERSION_COMMAND: Final = "_version"
@@ -35,6 +36,8 @@ TRACE_COMMAND: Final = "_trace"
 MOUSE_COMMAND: Final = "_mouse"
 FORCE_FLAG: Final = "--force"
 FORCE_OLD_FLAG: Final = "--force-old"
+DETAILED_FLAG: Final = "--detailed"
+DETAILED_CODEX_ARGUMENTS: Final = ("--config", 'model_reasoning_summary="detailed"')
 
 
 class CommandRoute(StrEnum):
@@ -76,11 +79,19 @@ COMMAND_SPECS: Final = (
         ("_create [NAME] [-- CODEX_ARGS...]", "Create and attach to a managed session."),
     ),
     CommandSpec(
+        RECOVER_EMPTY_COMMAND,
+        CommandRoute.LAUNCH,
+        (
+            "_recover-empty NAME [--detach]",
+            "Allow a fresh thread for a missing, never-used named session with no recorded history.",
+        ),
+    ),
+    CommandSpec(
         DETACH_COMMAND,
         CommandRoute.LAUNCH,
         (
             "_detach [SESSION|CODEX_ARGS...]",
-            "Create, resume, or recover without attaching.",
+            "Create or resume without attaching.",
         ),
     ),
     CommandSpec(RUNNING_COMMAND, CommandRoute.SESSION, ("_running", "List running sessions.")),
@@ -183,8 +194,10 @@ COMMAND_SPECS: Final = (
         TRACE_COMMAND,
         CommandRoute.AGENT_TRACE,
         (
-            "_trace SESSION [--follow | --include-bodies] [--limit N] [--json]",
+            "_trace SESSION [--follow | --include-bodies | --summaries] [--limit N] [--json]",
             "Follow metadata only, or re-authenticate bodies in a one-shot snapshot.",
+            "_trace SESSION --summaries [--limit N]",
+            "Show settings and public summaries for the latest N main-thread turns.",
         ),
     ),
     CommandSpec(
@@ -218,6 +231,8 @@ def _help_text() -> str:
             "'resume SESSION' uses the same selector pipeline for a Rodex name, alias, or Codex UUID.",
             "An unmatched 'resume SESSION' passes unchanged to Codex.",
             "Add '--force-old' to a recognized Rodex selector to attach without upgrading its running runtime.",
+            "Use 'rodex --detailed' or 'rodex [resume] SESSION --detailed' for detailed reasoning summaries.",
+            "This requires a new runtime. Exit Codex before resuming an existing Rodex session.",
             "A sole unmatched token, current interactive options, or an optional prompt starts a managed session.",
             "Use '--' before one token to force prompt meaning without selector or subcommand interpretation.",
             f"Other Codex {CODEX_CLI_0_151_0.characterized_release} subcommand forms and "

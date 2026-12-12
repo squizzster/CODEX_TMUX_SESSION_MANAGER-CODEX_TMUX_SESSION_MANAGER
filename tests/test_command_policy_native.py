@@ -232,7 +232,14 @@ def test_native_command_policy_denies_with_model_visible_feedback(native, comman
         client.complete_turn()
 
         assert observed == []
-        assert reason in json.dumps(native.model.requests)
+        # Codex 0.177.3 strips the final period from hook feedback. Check the
+        # actual tool output rather than matching against the whole request.
+        assert any(
+            reason.removesuffix(".") in item["output"]
+            for request in native.model.requests
+            for item in request["input"]
+            if item.get("type") == "function_call_output"
+        )
 
 
 @pytest.mark.live_startup
@@ -521,7 +528,10 @@ def test_managed_automatic_hook_admission_survives_saved_session_resume(native, 
                 current_tool_outputs = [
                     item for item in final_input[last_user + 1 :] if item.get("type") == "function_call_output"
                 ]
-                assert SHORT_SLEEP_DENIAL_REASON in json.dumps(current_tool_outputs)
+                assert any(
+                    item["output"].removesuffix(".").endswith(SHORT_SLEEP_DENIAL_REASON.removesuffix("."))
+                    for item in current_tool_outputs
+                )
                 socket_path = runtime_root / f"tmux-v5-{identity['runtime']['runtime_id']}.sock"
                 inactive = subprocess.run(
                     ["tmux", "-S", str(socket_path), "show-options", "-q", "-v", "-t", "%0", POLICY_INACTIVE_OPTION],

@@ -132,6 +132,8 @@ class InteractionTarget:
     # Optional display handoff only: implementations must be bounded/nonblocking.
     # Original/final content never enters the content-free outcome record.
     observe_delivered: Callable[[InteractionRequest, InteractionRequest], None] | None = None
+    # Correlate changed input before send. A server reply can race observe_delivered.
+    observe_prepared: Callable[[InteractionRequest, InteractionRequest], None] | None = None
 
 
 MessageHook = Callable[[InteractionRequest], InteractionRequest]
@@ -297,6 +299,9 @@ class SessionInteractionPipeline:
             raise InteractionRejected("interaction destination changed before delivery")
         if model_operation and target.model_thread_id() != bound_thread_id:
             raise InteractionRejected("model thread binding changed before delivery")
+        if target.observe_prepared is not None and original_request.payload != transformed.payload:
+            with suppress(Exception):
+                target.observe_prepared(original_request, transformed)
         result = target.deliver(transformed)
         if result.accepted and target.observe_delivered is not None:
             with suppress(Exception):

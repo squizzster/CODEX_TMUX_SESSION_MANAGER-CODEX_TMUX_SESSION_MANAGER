@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Final, Protocol
 
 from codex_cli_contract import (
-    CODEX_CLI_0_151_0,
+    RODEX_CODEX_CLI,
     CodexCliContract,
     CodexCliInvocation,
     CodexCliRoute,
@@ -20,6 +20,8 @@ from rodex_sql import RODEX_DATABASE_FILENAME, RODEX_DATABASE_SCHEMA_GENERATION
 from .agent_trace_commands import execute_agent_trace_command
 from .command_contract import (
     CREATE_COMMAND,
+    DETAILED_CODEX_ARGUMENTS,
+    DETAILED_FLAG,
     FORCE_OLD_FLAG,
     HELP_COMMAND,
     HELP_TEXT,
@@ -124,6 +126,7 @@ class RodexInvocation:
     classification: ClassifiedRodexCommand | None = None
     codex_invocation: CodexCliInvocation | None = None
     force_old: bool = False
+    detailed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,7 +149,7 @@ class PreparedRodexInvocation:
 
 def select_rodex_invocation(
     arguments: Sequence[str],
-    codex_cli_contract: CodexCliContract = CODEX_CLI_0_151_0,
+    codex_cli_contract: CodexCliContract = RODEX_CODEX_CLI,
 ) -> RodexInvocation:
     """Normalize argv and select exactly one exhaustive application route."""
     normalized = tuple(arguments) if arguments else (CREATE_COMMAND,)
@@ -159,11 +162,22 @@ def select_rodex_invocation(
             ROUTE_PREPARATIONS[route],
             classification,
         )
-    # Treat the Rodex-only flag as provisional until catalog lookup recognizes
+    if normalized == (DETAILED_FLAG,):
+        return RodexInvocation(
+            normalized,
+            CommandRoute.MANAGED_CODEX,
+            PipelinePreparation.RUNTIME,
+            codex_invocation=codex_cli_contract.classify(DETAILED_CODEX_ARGUMENTS),
+        )
+    # Treat a Rodex-only flag as provisional until catalog lookup recognizes
     # an owned selector. All other syntax and unmatched selectors reach Codex
     # with their original arguments, including the flag.
-    if normalized.count(FORCE_OLD_FLAG) == 1 and "--" not in normalized:
-        selector_arguments = tuple(token for token in normalized if token != FORCE_OLD_FLAG)
+    detailed = normalized[-1] == DETAILED_FLAG and "--" not in normalized
+    force_old = normalized.count(FORCE_OLD_FLAG) == 1 and "--" not in normalized
+    if detailed != force_old:
+        selector_arguments = (
+            normalized[:-1] if detailed else tuple(token for token in normalized if token != FORCE_OLD_FLAG)
+        )
         candidate = codex_cli_contract.classify(selector_arguments)
         if candidate.selector_candidate is not None:
             return RodexInvocation(
@@ -171,7 +185,8 @@ def select_rodex_invocation(
                 CommandRoute.SELECTOR,
                 PipelinePreparation.SELECTOR,
                 codex_invocation=candidate,
-                force_old=True,
+                force_old=force_old,
+                detailed=detailed,
             )
     codex_invocation = codex_cli_contract.classify(normalized)
     if codex_invocation.route is CodexCliRoute.PASSTHROUGH:
@@ -211,7 +226,7 @@ class UnifiedRodexApplicationPipeline:
         resolve_executable: ExecutableResolver,
         runtime_launcher_factory: RuntimeLauncherFactory,
         session_lifecycle: SessionLifecycle,
-        codex_cli_contract: CodexCliContract = CODEX_CLI_0_151_0,
+        codex_cli_contract: CodexCliContract = RODEX_CODEX_CLI,
     ) -> None:
         self._database_path = database_path
         self._configured_codex = configured_codex
@@ -317,7 +332,7 @@ class UnifiedRodexApplicationPipeline:
             selector = invocation.codex_invocation.selector_candidate
             assert selector is not None
             selection = self._session_lifecycle.resolve_selector(selector, self._database_path)
-            if invocation.force_old:
+            if invocation.force_old or invocation.detailed:
                 if not isinstance(selection, OwnedSessionSelection):
                     return PreparedRodexInvocation(
                         replace(
@@ -326,10 +341,11 @@ class UnifiedRodexApplicationPipeline:
                             preparation=PipelinePreparation.DIRECT,
                             codex_invocation=self._codex_cli_contract.classify(invocation.arguments),
                             force_old=False,
+                            detailed=False,
                         ),
                         None,
                     )
-                selection = replace(selection, force_old=True)
+                selection = replace(selection, force_old=invocation.force_old, detailed=invocation.detailed)
             if isinstance(selection, UnregisteredCodexSessionSelection) and not self._codex_session_is_persisted(
                 selection.codex_session_id
             ):

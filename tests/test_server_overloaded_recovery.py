@@ -417,6 +417,29 @@ def test_exactly_five_minutes_continues_backoff_but_more_than_five_minutes_reset
         harness.close()
 
 
+@pytest.mark.parametrize("method", ["turn/started", "turn/completed"])
+def test_another_main_turn_supersedes_retry_without_keyboard_input(method):
+    harness = RecoveryHarness()
+    try:
+        harness.controller.bind_root_thread(ROOT_THREAD)
+        harness.controller.observe_protocol_event(server_overloaded("first"))
+        retry = harness.deferred_calls[-1]
+        for thread, turn in [("child", "new"), (ROOT_THREAD, "first")]:
+            harness.controller.observe_protocol_event(
+                {"method": method, "params": {"threadId": thread, "turn": {"id": turn}}}
+            )
+            assert not retry.cancelled
+        harness.controller.observe_protocol_event(
+            {"method": method, "params": {"threadId": ROOT_THREAD, "turn": {"id": "new", "status": "completed"}}}
+        )
+        assert retry.cancelled
+        retry.fire(even_if_cancelled=True)
+        assert harness.model_requests == []
+        assert harness.controller.snapshot.pending_failed_turn_id is None
+    finally:
+        harness.close()
+
+
 def test_terminal_input_cancels_pending_continue_through_pipeline_outcome_observation() -> None:
     harness = RecoveryHarness()
     try:

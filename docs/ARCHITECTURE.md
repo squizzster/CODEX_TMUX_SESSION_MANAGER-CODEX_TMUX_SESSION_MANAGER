@@ -62,10 +62,10 @@ package startup publishes or reuses the retained installation before CLI composi
   The owned tmux server selects a [terminal profile](../src/rodex/terminal_cells.py)
   shared by native projection, reconstruction and composer matching. Unverified
   versions keep native display and terminal-owned replies.
-- [`PromptExpansionDisplay`](../src/rodex/prompt_expansion_display.py) carries only
-  the latest changed primary submission after forwarding. Connection fencing and
-  bounded transient state feed the gateway's existing native/light surface; this
-  local display never owns editor input, model dispatch or persistent history.
+- [`PromptExpansionDisplay`](../src/rodex/prompt_expansion_display.py) correlates
+  changed primary input with the accepted user item, gives its native display
+  copy a distinct client ID and supplies a temporary preview to the gateway.
+  The [submission contract](PROMPT_SUBMISSION_FLOW.md) keeps dispatch and recall separate.
 - [Interaction paths](INTERACTION_PATHS.md) maps terminal, protocol, menu, observer,
   and background effects to owners. [Prompt submission](PROMPT_SUBMISSION_FLOW.md)
   owns the single structured-input transformation boundary; Codex owns original

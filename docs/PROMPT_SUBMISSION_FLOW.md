@@ -73,16 +73,29 @@ An Enter without an RPC performs no transformation and leaves no permission for
 a later submission. Each subsequent RPC is independently transformed; this is not
 deduplication of native retries or a guarantee of exactly-once turn execution.
 
-The native draft and local recall history retain the user's original input,
-while App Server/model input contains transformed
-text. Optimistic native display can therefore differ from persisted server history.
-Rodex does not rewrite the composer or native transcript. Recalling the
-original input and resubmitting applies the current rules to that original again.
+The native draft and local recall history retain the original input. App Server
+receives the transformed text once. Recalling and resubmitting applies current
+rules to the original again.
 Rules match the actual submitted text, including any native-added IDE context;
 they do not match an inferred draft stripped of that context.
 
-Changed primary submissions show one plain `original input => forwarded text`
-notice, wrapping when needed, without a bold/coloured heading. The left side comes
+### Native transcript and forwarding preview
+
+Codex 0.177.3 echoes the saved user message with the same client ID as its
+optimistic draft. Its TUI normally hides that echo. Rodex tracks the changed
+primary request before send, matches the RPC reply, then checks the root thread,
+client ID, turn when known and ordered text digest on `item/completed`.
+For that one confirmed echo only, the TUI receives a display-specific `clientId`.
+Codex renders the original followed by the forwarded text in native scrollback.
+The model receives one submission. The original item ID, content, upstream
+dispatch ID, event stream and saved history remain intact. A fresh resume
+replays the saved text. The two visible lines are local to the live TUI.
+
+Only the latest 128 pending requests and 128 accepted correlations are retained,
+without message bodies, per primary connection. Disconnect clears them.
+Missing or incompatible acknowledgements leave native protocol output untouched.
+Older clients may render echoes differently. The fallback and light view use
+a temporary `original input => forwarded text` notice. The left side comes
 from the actual input, not a hard-coded keyword. Native presentation places it
 directly beneath a visible one-line original echo when blank space permits;
 otherwise it uses the bounded area above the composer, as light presentation does.
@@ -90,7 +103,7 @@ Long notices are clipped to the available rows; that original echo is never cove
 to make room. Placement never rewrites native transcript cells or displaces native
 output. It is a separate read-only view of the actual forwarded text, not a second
 hook invocation or model message.
-It appears after upstream send, not as proof of native acceptance. Native recall
+The preview appears after upstream send and yields to a confirmed native echo. Native recall
 still contains the original input. Control/background connections do not publish
 this primary-pane view.
 
@@ -148,7 +161,8 @@ prompt-transform implementation.
   input; correlated rejection without upstream delivery.
 - [Offline native submission](../tests/test_prompt_submission_native.py): installed
   Codex/tmux with an isolated local model, terminal/initial-argv submission and native
-  recall. No credentials or model quota.
+  recall, plus an 80-line scrollback check and a fresh resume that shows the
+  saved expansion once. No credentials or model quota.
 - [Live submission](../tests/test_prompt_handoff_live.py): ordinary/Ultra/multiline
   model-input and recall checks. These submit authenticated model prompts; see
   [test gates](DEVELOPMENT.md#validation-gates).

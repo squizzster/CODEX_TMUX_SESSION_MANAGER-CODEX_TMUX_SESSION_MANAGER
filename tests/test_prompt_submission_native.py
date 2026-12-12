@@ -55,7 +55,7 @@ def test_native_submission_transforms_once_and_preserves_original_recall(route, 
                     await_screen(client, "\u203a ")  # Empty composer includes a native placeholder.
                     native_key(client, b"Hello")
                     await_native_draft(client, "Hello")
-                    os.write(client.terminal, enter)
+                    native_key(client, enter)
 
                 def request_user_texts(request):
                     return [

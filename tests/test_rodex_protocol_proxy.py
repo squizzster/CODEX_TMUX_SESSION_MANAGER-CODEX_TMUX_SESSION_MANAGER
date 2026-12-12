@@ -416,6 +416,94 @@ def test_proxy_forwards_both_directions_and_counts_server_tool_items(
     assert not proxy_socket.exists()
 
 
+def test_rewrite_has_one_real_dispatch_and_only_primary_tui_gets_display_correlation(tmp_path):
+    received, observed = [], []
+    completed = {
+        "method": "item/completed",
+        "params": {
+            "threadId": "root",
+            "turnId": "turn",
+            "item": {
+                "id": "user",
+                "clientId": "original",
+                "type": "userMessage",
+                "content": [{"type": "text", "text": "Hello!"}],
+            },
+        },
+    }
+
+    def app_server(connection):
+        for message in connection:
+            request = json.loads(message)
+            received.append(request)
+            if request["method"] == "thread/resume":
+                connection.send(json.dumps({"id": 1, "result": {"thread": {"id": "root", "ephemeral": False}}}))
+            else:
+                connection.send(json.dumps({"id": 2, "result": {"turn": {"id": "turn"}}}))
+                connection.send(json.dumps(completed))
+
+    upstream = unix_serve(app_server, path=str(tmp_path / "app.sock"))
+    thread = Thread(target=upstream.serve_forever, daemon=True)
+    thread.start()
+    pipeline = SessionInteractionPipeline(input_text_hook=lambda texts: ((PromptTextEdit(5, 5, "!"),),))
+    tap = CodexProtocolEventTap(tmp_path / "events.sock", peer_identity=TEST_PEER)
+    proxy = CodexProtocolProxy(
+        tmp_path / "proxy.sock",
+        tmp_path / "app.sock",
+        ToolCallCounter(lambda _: None),
+        on_primary_server_message=lambda raw, event: observed.append(event),
+        interaction_pipeline=pipeline,
+        event_tap=tap,
+        peer_identity=TEST_PEER,
+        app_server_process=LiveTestProcess(),
+        native_tui_process=LiveTestProcess(),
+        prompt_expansion_display=PromptExpansionDisplay(),
+    )
+    try:
+        tap.start()
+        proxy.start()
+        with unix_connect(
+            str(tmp_path / "proxy.sock"), uri="ws://localhost/rpc", additional_headers=TEST_PEER.headers()
+        ) as tui:
+            tui.send(json.dumps({"method": "thread/resume", "id": 1, "params": {"threadId": "root"}}))
+            tui.recv(timeout=2)
+            with unix_connect(
+                str(tmp_path / "events.sock"), uri="ws://localhost/events", additional_headers=TEST_PEER.headers()
+            ) as events:
+                events.recv(timeout=2)
+                tui.send(
+                    json.dumps(
+                        {
+                            "method": "turn/start",
+                            "id": 2,
+                            "params": {
+                                "threadId": "root",
+                                "clientUserMessageId": "original",
+                                "input": [{"type": "text", "text": "Hello"}],
+                            },
+                        }
+                    )
+                )
+                assert json.loads(tui.recv(timeout=2))["id"] == 2
+                local = json.loads(tui.recv(timeout=2))
+                assert local["params"]["item"]["clientId"] != "original"
+                assert local["params"]["item"]["content"] == completed["params"]["item"]["content"]
+                assert json.loads(events.recv(timeout=2)) == {"id": 2, "result": {"turn": {"id": "turn"}}}
+                assert json.loads(events.recv(timeout=2)) == completed
+    finally:
+        proxy.close()
+        tap.close()
+        upstream.shutdown(close_connections=True)
+        thread.join(timeout=3)
+    assert observed[-1] == completed
+    assert [frame["method"] for frame in received] == ["thread/resume", "turn/start"]
+    assert received[-1]["params"] == {
+        "threadId": "root",
+        "clientUserMessageId": "original",
+        "input": [{"type": "text", "text": "Hello!"}],
+    }
+
+
 def test_primary_expansion_display_excludes_control_and_clears_on_disconnect(tmp_path):
     display = PromptExpansionDisplay()
     published = Event()

@@ -283,6 +283,8 @@ class TerminalSurfaceRenderer:
         """Reserve at most six rows above the composer; menus and native dialogs win."""
         if self._prompt_expansion is None or self._suspended or self._state is not None or not self.native.paintable:
             return b""
+        if self._prompt_expansion.native_echoed and self._presentation.surface == PresentationSurface.NATIVE:
+            return b""
         screen = self.native.screen
         composer_row = _native_composer_row(screen)
         if composer_row is None or composer_row < 3:

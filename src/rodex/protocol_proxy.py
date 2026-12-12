@@ -1190,7 +1190,13 @@ class CodexProtocolProxy:
                         # Establish identity before the TUI can act on its reply or
                         # observers schedule model input. This is not a projection.
                         context_generation = self._observe_primary_response(event, tui_connection)
-                        if not self._send_primary_tui_message(message, expected_connection=tui_connection):
+                        native_message = message
+                        if prompt_display is not None:
+                            with suppress(Exception):
+                                native_message = prompt_display.native_message(
+                                    tui_connection, message, event, self.primary_thread_id()
+                                )
+                        if not self._send_primary_tui_message(native_message, expected_connection=tui_connection):
                             return InteractionResult(DeliveryStatus.FAILED, "primary connection is unavailable")
                         if self._event_tap is not None and source_epoch is not None:
                             try:
@@ -1213,6 +1219,7 @@ class CodexProtocolProxy:
                         tui_connection.send(message)
                     return InteractionResult(DeliveryStatus.DELIVERED)
 
+                prompt_display = self._prompt_expansion_display if is_primary_connection else None
                 input_target = InteractionTarget(
                     f"protocol:{connection_id}:input",
                     self._runtime_identity,
@@ -1224,7 +1231,14 @@ class CodexProtocolProxy:
                             tui_connection, original.payload, forwarded.payload
                         )
                     )
-                    if is_primary_connection and (prompt_display := self._prompt_expansion_display) is not None
+                    if prompt_display is not None
+                    else None,
+                    observe_prepared=(
+                        lambda original, forwarded: prompt_display.prepare_echo(
+                            tui_connection, original.payload, forwarded.payload, self.primary_thread_id()
+                        )
+                    )
+                    if prompt_display is not None
                     else None,
                 )
                 output_target = InteractionTarget(

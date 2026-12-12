@@ -160,5 +160,16 @@ def test_confirmed_rewrite_survives_real_terminal_scrollback():
                 native_key(client, b"\x1b[A")
                 await_native_draft(client, "push")
                 client.detach()
+            _stop_fixture_daemon(runtime)
+            with RodexTerminalClient([rodex, name], native.environment, native.workspace) as client:
+                assert client.wait_for_attach() == name
+                await_screen(client, "Scrolling fixture row 79")
+                replay = subprocess.check_output(
+                    [rodex, "_tail", "-250", name], env=native.environment, text=True, timeout=10
+                )
+                # A fresh TUI gets only the actual saved input, without a local draft echo.
+                assert replay.count("\u203a Commit/stash") == 1, replay
+                assert "\u203a push" not in replay
+                client.detach()
         finally:
             _stop_fixture_daemon(runtime)

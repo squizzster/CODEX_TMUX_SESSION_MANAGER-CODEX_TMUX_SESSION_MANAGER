@@ -161,7 +161,8 @@ prompt-transform implementation.
   input; correlated rejection without upstream delivery.
 - [Offline native submission](../tests/test_prompt_submission_native.py): installed
   Codex/tmux with an isolated local model, terminal/initial-argv submission and native
-  recall, plus an 80-line scrollback check. No credentials or model quota.
+  recall, plus an 80-line scrollback check and a fresh resume that shows the
+  saved expansion once. No credentials or model quota.
 - [Live submission](../tests/test_prompt_handoff_live.py): ordinary/Ultra/multiline
   model-input and recall checks. These submit authenticated model prompts; see
   [test gates](DEVELOPMENT.md#validation-gates).

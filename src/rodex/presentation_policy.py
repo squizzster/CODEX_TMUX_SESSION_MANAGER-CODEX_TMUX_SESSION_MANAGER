@@ -17,7 +17,7 @@ from functools import lru_cache
 from threading import RLock
 from typing import Final, Protocol, TypeAlias
 
-from .agent_trace_privacy import contains_codex_encrypted_value
+from .agent_trace_privacy import CODEX_ENCRYPTED_VALUE_MARKER, contains_codex_encrypted_value
 from .app_server_contract import CODEX_APP_SERVER
 from .interaction_pipeline import (
     DeliveryStatus,
@@ -206,9 +206,26 @@ class _AccumulatedItemText:
 
 
 @dataclass(frozen=True, slots=True)
+class _HistoryRequest:
+    method: str
+    thread_id: str | None
+    descending: bool
+    continuation: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _ItemIdentity:
+    item_type: str
+    phase: str | None
+    turn_id: str | None
+    streaming: bool
+
+
+@dataclass(frozen=True, slots=True)
 class PresentationHistory:
     thread_id: str
     turns: tuple[tuple[str | None, list[object]], ...]
+    older_page: bool = False
 
 
 class SessionPresentationPipeline:
@@ -231,8 +248,8 @@ class SessionPresentationPipeline:
         self._view_revision = 0
         self._events: deque[ProtocolPresentationEvent] = deque(maxlen=PRESENTATION_EVENT_HISTORY_LIMIT)
         self._item_texts: OrderedDict[tuple[str, str], _AccumulatedItemText] = OrderedDict()
-        self._item_identities: OrderedDict[tuple[str, str], tuple[str, str | None]] = OrderedDict()
-        self._request_methods: OrderedDict[ProtocolRequestIdentity, str] = OrderedDict()
+        self._item_identities: OrderedDict[tuple[str, str], _ItemIdentity] = OrderedDict()
+        self._history_requests: OrderedDict[ProtocolRequestIdentity, _HistoryRequest] = OrderedDict()
         self._lock = RLock()
         self._change_listeners: set[Callable[[], None]] = set()
 
@@ -297,10 +314,28 @@ class SessionPresentationPipeline:
         if not isinstance(method, str) or request_key is None:
             return
         with self._lock:
-            self._request_methods[request_key] = method
-            self._request_methods.move_to_end(request_key)
-            if len(self._request_methods) > PRESENTATION_REQUEST_LIMIT:
-                self._request_methods.popitem(last=False)
+            self._history_requests.pop(request_key, None)
+            if method not in {
+                CODEX_APP_SERVER.thread_read_method,
+                "thread/resume",
+                "thread/fork",
+                CODEX_APP_SERVER.thread_items_list_method,
+                CODEX_APP_SERVER.thread_turns_list_method,
+            }:
+                return
+            params = request.get("params")
+            params = params if isinstance(params, Mapping) else {}
+            direction = params.get("sortDirection")
+            if direction not in (None, "asc", "desc"):
+                return
+            descending = direction == "desc" or (
+                direction is None and method == CODEX_APP_SERVER.thread_turns_list_method
+            )
+            self._history_requests[request_key] = _HistoryRequest(
+                method, _bounded_optional_text(params.get("threadId")), descending, params.get("cursor") is not None
+            )
+            if len(self._history_requests) > PRESENTATION_REQUEST_LIMIT:
+                self._history_requests.popitem(last=False)
 
     def observe_protocol_output(self, event: Mapping[str, object] | None) -> None:
         """Retain bounded structural meaning; never decide from rendered terminal words."""
@@ -326,7 +361,7 @@ class SessionPresentationPipeline:
             for key in incomplete_keys:
                 del self._item_texts[key]
             self._item_identities.clear()
-            self._request_methods.clear()
+            self._history_requests.clear()
             if visible_change:
                 self._advance_revision()
 
@@ -395,13 +430,21 @@ class SessionPresentationPipeline:
         item_type = _bounded_optional_text(item.get("type"))
         phase = _bounded_optional_text(item.get("phase"))
         item_key = _item_key(params, item_id)
-        if item_key in self._item_identities:
-            prior_item_type, prior_phase = self._item_identities[item_key]
-            item_type = item_type or prior_item_type
-            phase = phase or prior_phase
+        identity = self._item_identities.get(item_key) if item_key is not None else None
+        if identity is not None:
+            item_type = item_type or identity.item_type
+            phase = phase or identity.phase
+        turn_id = _bounded_optional_text(params.get("turnId"))
         summary_index = None
         if raw_method.startswith("item/reasoning/"):
-            if raw_method != SUMMARY_DELTA or item_type != "reasoning":
+            if (
+                raw_method != SUMMARY_DELTA
+                or identity is None
+                or identity.item_type != "reasoning"
+                or not identity.streaming
+                or turn_id != identity.turn_id
+                or item_type != "reasoning"
+            ):
                 return None
             summary_index = params.get("summaryIndex")
             if type(summary_index) is not int or summary_index < 0:
@@ -410,17 +453,24 @@ class SessionPresentationPipeline:
             raw_method not in {"item/started", "item/completed"} or item.get("type") != "reasoning"
         ):
             return None
+        text = _event_text(raw_method, params, item)
+        if summary_index is not None and item_key is not None and text:
+            prior = self._item_texts.get(item_key)
+            if prior is not None and prior.summary_index == summary_index:
+                overlap = len(CODEX_ENCRYPTED_VALUE_MARKER) - 1
+                if contains_codex_encrypted_value(prior.text[-overlap:] + text[:overlap]):
+                    text = None
         return ProtocolPresentationEvent(
             sequence=self._sequence,
             method=raw_method,
             kind=_event_kind(raw_method, event),
             thread_id=_bounded_optional_text(params.get("threadId")),
-            turn_id=_bounded_optional_text(params.get("turnId")),
+            turn_id=turn_id,
             item_id=item_id,
             item_type=item_type,
             phase=phase,
             status=_event_status(params, item),
-            text=_event_text(raw_method, params, item),
+            text=text,
             summary_index=summary_index,
         )
 
@@ -428,20 +478,50 @@ class SessionPresentationPipeline:
         if event.thread_id is None or event.item_id is None or event.item_type is None:
             return
         key = (event.thread_id, event.item_id)
-        self._item_identities[key] = (event.item_type, event.phase)
+        # Empty completions also close the stream, without consuming a text slot.
+        streaming = event.method == "item/started" or (event.method == SUMMARY_DELTA and event.text is not None)
+        self._item_identities[key] = _ItemIdentity(event.item_type, event.phase, event.turn_id, streaming)
         self._item_identities.move_to_end(key)
         if len(self._item_identities) > PRESENTATION_ITEM_IDENTITY_LIMIT:
             self._item_identities.popitem(last=False)
 
     def _take_history(self, response: Mapping[str, object]) -> PresentationHistory | None:
         request_key = _request_key(response.get("id"))
-        method = None if request_key is None else self._request_methods.pop(request_key, None)
-        if method != CODEX_APP_SERVER.thread_read_method:
-            return
+        request = None if request_key is None else self._history_requests.pop(request_key, None)
         result = response.get("result")
-        thread = result.get("thread") if isinstance(result, Mapping) else None
-        thread_id = _bounded_optional_text(thread.get("id")) if isinstance(thread, Mapping) else None
-        turns = thread.get("turns") if isinstance(thread, Mapping) else None
+        if request is None or not isinstance(result, Mapping) or "error" in response:
+            return
+        older_page = request.descending and request.continuation
+        if request.method in (CODEX_APP_SERVER.thread_items_list_method, CODEX_APP_SERVER.thread_turns_list_method):
+            thread_id = request.thread_id
+            data = result.get("data")
+            if thread_id is None or not isinstance(data, list) or not data:
+                return
+            if request.method == CODEX_APP_SERVER.thread_items_list_method:
+                # The paginated native TUI loads one newest-first page across turns.
+                entries = (
+                    reversed(data[:PRESENTATION_HYDRATED_ITEM_LIMIT])
+                    if request.descending
+                    else data[-PRESENTATION_HYDRATED_ITEM_LIMIT:]
+                )
+                by_turn: dict[str, list[object]] = {}
+                for entry in entries:
+                    if isinstance(entry, Mapping) and (turn_id := _bounded_optional_text(entry.get("turnId"))):
+                        by_turn.setdefault(turn_id, []).append(entry.get("item"))
+                if not by_turn:
+                    return
+                return PresentationHistory(
+                    thread_id, tuple(by_turn.items())[-PRESENTATION_HYDRATED_TURN_LIMIT:], older_page
+                )
+            turns = data[:PRESENTATION_HYDRATED_TURN_LIMIT][::-1] if request.descending else data
+        else:
+            thread = result.get("thread")
+            if not isinstance(thread, Mapping):
+                return
+            thread_id = _bounded_optional_text(thread.get("id"))
+            if request.method != "thread/fork" and request.thread_id is not None and thread_id != request.thread_id:
+                return
+            turns = thread.get("turns")
         if thread_id is None or not isinstance(turns, list):
             return
         bounded_turns = tuple(
@@ -449,20 +529,30 @@ class SessionPresentationPipeline:
             for turn in turns[-PRESENTATION_HYDRATED_TURN_LIMIT:]
             if isinstance(turn, Mapping) and isinstance(items := turn.get("items"), list)
         )
-        return PresentationHistory(thread_id, bounded_turns)
+        return (
+            PresentationHistory(thread_id, bounded_turns, older_page)
+            if any(items for _, items in bounded_turns)
+            else None
+        )
 
     def _hydrate(self, history: PresentationHistory, cancelled: Callable[[], bool] = lambda: False) -> bool:
+        # Older pages fill spare transcript space from the newest end. Never
+        # evict a more recent message or finish a live stream with an old copy.
+        prepend = history.older_page and bool(self._item_texts)
         if (
-            self._root_thread_id is None
+            not prepend
+            and self._root_thread_id is None
             and sum(len(items) for _, items in history.turns) > 2 * PRESENTATION_EVENT_HISTORY_LIMIT
             and self._seed_history_tails(history, cancelled)
         ):
             return False
         changed = False
-        for turn_id, items in history.turns:
+        for turn_id, items in reversed(history.turns) if prepend else history.turns:
             if cancelled():
                 break
-            for item in items:
+            for item in reversed(items) if prepend else items:
+                if prepend and len(self._item_texts) >= PRESENTATION_ITEM_TEXT_HISTORY_LIMIT:
+                    return changed
                 if not isinstance(item, Mapping):
                     continue
                 item_text = _event_text("item/completed", {}, item)
@@ -471,6 +561,9 @@ class SessionPresentationPipeline:
                 item_id = _bounded_optional_text(item.get("id"))
                 item_type = _bounded_optional_text(item.get("type"))
                 if item_id is None or item_type is None:
+                    continue
+                key = (history.thread_id, item_id)
+                if prepend and (key in self._item_texts or key in self._item_identities):
                     continue
                 self._sequence += 1
                 projected = ProtocolPresentationEvent(
@@ -488,6 +581,8 @@ class SessionPresentationPipeline:
                 if self._completed_item_text_already_matches(projected):
                     continue
                 changed = self._retain_event(projected) or changed
+                if prepend and key in self._item_texts:
+                    self._item_texts.move_to_end(key, last=False)
         return changed
 
     def _seed_history_tails(self, history: PresentationHistory, cancelled: Callable[[], bool]) -> bool:
@@ -625,7 +720,10 @@ class SessionPresentationPipeline:
             item_text.status = event.status
         if event.turn_id is not None:
             item_text.turn_id = event.turn_id
-        if event.kind == PresentationEventKind.ITEM_DELTA and event.text:
+        if event.method == SUMMARY_DELTA and event.text is None:
+            # A blocked segment invalidates the partial text until a safe snapshot arrives.
+            item_text.text = ""
+        elif event.kind == PresentationEventKind.ITEM_DELTA and event.text:
             text = event.text
             if event.summary_index is not None:
                 if item_text.complete:

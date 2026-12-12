@@ -323,13 +323,18 @@ composites without feeding its own frames back into that native screen. Preserve
   **3.2a** retains separate emoji occupancy; **3.4** has joined emoji and selector
   expansion. Other versions are logged as unverified, keep native relay and replies,
   and disable local reconstruction and composer interception.
-- [`SessionPresentationPipeline`](../src/rodex/presentation_policy.py) identity:
-  deltas inherit the exact started item and `thread/read` uses request correlation.
-  Light renders `item/reasoning/summaryTextDelta` sections for a started reasoning
-  item. Its completed `summary` replaces streamed text. Raw reasoning deltas
+- [`SessionPresentationPipeline`](../src/rodex/presentation_policy.py) correlates
+  history replies with their exact request IDs. Codex can return turns inline on
+  read, resume or fork, or load pages with `thread/turns/list` and `thread/items/list`.
+  Pages inherit the requested thread and sort direction. Older descending pages
+  fill spare transcript space ahead of recent messages.
+  Light renders `item/reasoning/summaryTextDelta` sections only for an open reasoning
+  item on the same thread and turn. Its completed `summary` replaces streamed text.
+  Raw reasoning deltas
   and content fields are excluded. Native Codex retains its own rendering.
   Keep hidden semantic history without rebuilding/waking an unused native-policy view;
   invalidate on selected item/event/selector eviction as well as new text.
+  The renderer wraps the visible tail and reuses it on composer-only redraws.
 - Managed sessions restore correlated history on a worker. The gateway can keep
   painting the last published view while later live events wait in wire order.
   Distinct historical items only need the recent event and identity windows and

@@ -7,8 +7,9 @@ composer and controls. Rodex-owned frames never enter Codex's editor or projecti
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
-from functools import partial
+from functools import lru_cache, partial
 
 import pyte
 from pyte import graphics, modes
@@ -17,7 +18,7 @@ from .input_menu import ARGUMENT_MENU_FOOTER, InputMenuStage, InputMenuView
 from .native_composer import composer_gutter
 from .native_terminal_projection import NativeTerminalProjection
 from .native_terminal_screen import NativeTerminalScreen
-from .presentation_policy import PresentationSnapshot, PresentationSurface
+from .presentation_policy import PresentationItemText, PresentationSnapshot, PresentationSurface
 from .prompt_expansion_display import PromptExpansion
 from .terminal_cells import TMUX_32_PROFILE, TerminalProfile, terminal_safe_text
 
@@ -41,7 +42,8 @@ class TerminalSurfaceRenderer:
         self.native = NativeTerminalProjection(columns, rows, profile=profile)
         self._clip_cells = partial(_clip_cells, profile=profile)
         self._wrap_cells = partial(_wrap_cells, profile=profile)
-        self._semantic_text_lines = partial(_semantic_text_lines, profile=profile)
+        # Native cursor and status changes often leave the transcript untouched.
+        self._semantic_text_lines = lru_cache(maxsize=1)(partial(_semantic_text_lines, profile=profile))
         self._menu_lines = partial(_menu_lines, profile=profile)
         self._state: InputMenuView | None = None
         self._painted_from_row: int | None = None
@@ -108,6 +110,7 @@ class TerminalSurfaceRenderer:
         self._last_semantic_frame = None
         if snapshot.surface == PresentationSurface.SEMANTIC:
             return self._semantic_redraw()
+        self._semantic_text_lines.cache_clear()
         return self._native_redraw() + self._paint()
 
     def redraw(self) -> bytes:
@@ -165,17 +168,7 @@ class TerminalSurfaceRenderer:
         heading = self._clip_cells(self._presentation.heading, screen.columns - 1)
         output.extend(_position(0, 0) + b"\x1b[1;36m" + heading.encode() + b"\x1b[0m")
         transcript_rows = max(0, composer_row - 2)
-        transcript = (
-            self._semantic_text_lines(
-                tuple(
-                    f"Reasoning summary · {item.text}" if item.item_type == "reasoning" else item.text
-                    for item in self._presentation.items
-                ),
-                screen.columns - 1,
-            )[-transcript_rows:]
-            if transcript_rows
-            else []
-        )
+        transcript = self._semantic_text_lines(self._presentation.items, screen.columns - 1, transcript_rows)
         for row, line in enumerate(transcript, start=2):
             output.extend(_position(row, 0) + b"\x1b[0m\x1b[2K" + line.encode())
         for row in range(composer_row, screen.lines):
@@ -459,18 +452,24 @@ def _native_row(screen: NativeTerminalScreen, row: int) -> bytes:
 
 
 def _semantic_text_lines(
-    items: tuple[str, ...], columns: int, *, profile: TerminalProfile = TMUX_32_PROFILE
-) -> list[str]:
-    lines: list[str] = []
+    items: tuple[PresentationItemText, ...], columns: int, rows: int, *, profile: TerminalProfile = TMUX_32_PROFILE
+) -> tuple[str, ...]:
+    """Wrap only enough recent items to fill the visible transcript."""
+    lines: deque[str] = deque(maxlen=rows)
     width = max(1, columns)
-    for item in items:
-        wrapped = _wrap_cells(_terminal_safe_text(item), max(1, width - 2), profile=profile)
-        for index, line in enumerate(wrapped):
-            lines.append(_clip_cells(("\u2022 " if index == 0 else "  ") + line, width, profile=profile))
-        lines.append("")
-    if lines:
-        lines.pop()
-    return lines
+    for item in reversed(items):
+        if lines and len(lines) < rows:
+            lines.appendleft("")
+        if len(lines) >= rows:
+            break
+        text = f"Reasoning summary · {item.text}" if item.item_type == "reasoning" else item.text
+        wrapped = _wrap_cells(_terminal_safe_text(text), max(1, width - 2), profile=profile)
+        for index in range(len(wrapped) - 1, -1, -1):
+            prefix = "\u2022 " if index == 0 else "  "
+            lines.appendleft(_clip_cells(prefix + wrapped[index], width, profile=profile))
+            if len(lines) == rows:
+                break
+    return tuple(lines)
 
 
 def _terminal_safe_text(text: str) -> str:

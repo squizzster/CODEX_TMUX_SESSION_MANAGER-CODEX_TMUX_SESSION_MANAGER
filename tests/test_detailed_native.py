@@ -130,5 +130,11 @@ def test_detailed_resume_uses_same_thread_and_requests_public_summaries():
             assert turn["applied_reasoning_summary"] == "detailed"
             assert turn["items_with_summary"] == 1
             assert turn["summaries"] == [native.model.summary]
+            with RodexTerminalClient([rodex, name], native.environment, native.workspace) as client:
+                assert client.wait_for_attach() == name
+                await_screen(client, native.model.completion_text)
+                native_key(client, b"/rodex light\r")
+                await_screen(client, "Reasoning summary · Checking fixture files")
+                client.detach()
         finally:
             _stop_fixture_daemon(runtime)

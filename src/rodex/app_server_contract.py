@@ -35,6 +35,8 @@ class CodexAppServerContract:
     thread_started_method: str = "thread/started"
     thread_loaded_list_method: str = "thread/loaded/list"
     thread_read_method: str = "thread/read"
+    thread_items_list_method: str = "thread/items/list"
+    thread_turns_list_method: str = "thread/turns/list"
     thread_status_changed_method: str = "thread/status/changed"
     turn_start_method: str = "turn/start"
     turn_started_method: str = "turn/started"

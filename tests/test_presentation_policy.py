@@ -161,6 +161,35 @@ def test_empty_reasoning_history_does_not_evict_visible_text_from_bulk_restore()
     assert "private" not in repr(view.snapshot())
 
 
+def test_summary_delta_requires_the_open_turn_and_checks_across_chunk_boundaries():
+    view = SessionPresentationPipeline(initial_policy="light")
+    view.bind_root_thread(ROOT)
+    item = {"id": "rs", "type": "reasoning", "summary": []}
+
+    def delta(text, turn="turn-1"):
+        view.observe_protocol_output(
+            {
+                "method": "item/reasoning/summaryTextDelta",
+                "params": {"threadId": ROOT, "turnId": turn, "itemId": "rs", "summaryIndex": 0, "delta": text},
+            }
+        )
+
+    view.observe_protocol_output(item_event("item/started", item))
+    delta("wrong turn", "turn-2")
+    assert view.snapshot().items == ()
+    view.observe_protocol_output(item_event("item/completed", item))
+    delta("after empty completion")
+    assert view.snapshot().items == ()
+    view.observe_protocol_output(item_event("item/started", item))
+    delta("gAA")
+    delta("AAsynthetic")
+    delta("suffix")
+    assert view.snapshot().items == ()
+    assert "synthetic" not in repr(view.snapshot())
+    view.observe_protocol_output(item_event("item/completed", {**item, "summary": ["Public"]}))
+    assert [i.text for i in view.snapshot().items] == ["Public"]
+
+
 def test_native_view_keeps_history_without_waking_and_reveals_it_on_policy_change():
     presentation = SessionPresentationPipeline()
     wakes = []
@@ -471,6 +500,61 @@ def test_disconnect_forgets_pending_response_correlations_even_without_partial_t
         )
     )
     assert presentation.snapshot().items == ()
+
+
+def test_native_paginated_restore_correlates_requests_and_preserves_the_latest_text():
+    view = SessionPresentationPipeline(initial_policy="light")
+    view.bind_root_thread(ROOT)
+    params = {"threadId": ROOT, "sortDirection": "desc"}
+    request = {"method": "thread/items/list", "id": 7, "params": params}
+
+    def entry(index):
+        return {
+            "turnId": f"turn-{index}",
+            "item": {"id": f"rs-{index}", "type": "reasoning", "summary": [str(index)], "content": ["private"]},
+        }
+
+    page = {"id": 7, "result": {"data": [entry(4), entry(3)], "nextCursor": "older"}}
+    view.observe_protocol_input(request)
+    view.observe_protocol_output({**page, "id": "7"})
+    assert view.snapshot().items == ()
+    view.observe_protocol_output(page)
+    view.observe_protocol_input(request)
+    view.observe_protocol_output(page)
+    assert [(i.turn_id, i.text) for i in view.snapshot().items] == [("turn-3", "3"), ("turn-4", "4")]
+    view.observe_protocol_output(message_completed("latest"))
+    view.observe_protocol_input({**request, "params": {**params, "cursor": "older"}})
+    view.observe_protocol_output({"id": 7, "result": {"data": [entry(i) for i in range(3, -150, -1)]}})
+    items = view.snapshot().items
+    assert len(items) == PRESENTATION_ITEM_TEXT_HISTORY_LIMIT
+    assert [i.text for i in items[-5:]] == ["1", "2", "3", "4", "latest"]
+    assert "private" not in repr(view.snapshot())
+
+
+def test_resume_turns_and_ascending_item_pages_share_history_identity_and_order():
+    view = SessionPresentationPipeline(initial_policy="light")
+    view.bind_root_thread(ROOT)
+
+    def message(index):
+        return {"id": str(index), "type": "agentMessage", "phase": "commentary", "text": str(index)}
+
+    def request(method):
+        view.observe_protocol_input({"method": method, "id": 1, "params": {"threadId": ROOT}})
+
+    request("thread/resume")
+    view.observe_protocol_output(thread_read_response(1, message(1)))
+    request("thread/turns/list")
+    view.observe_protocol_output(
+        {"id": 1, "result": {"data": [{"id": f"turn-{i}", "items": [message(i)]} for i in (3, 2, 1)]}}
+    )
+    request("thread/items/list")
+    view.observe_protocol_output(
+        {"id": 1, "result": {"data": [{"turnId": "turn-3", "item": message(i)} for i in (3, 4, 5)]}}
+    )
+    request("thread/items/list")
+    view.reset_after_disconnect()
+    view.observe_protocol_output({"id": 1, "result": {"data": [{"turnId": "turn-3", "item": message(6)}]}})
+    assert [i.text for i in view.snapshot().items] == ["1", "2", "3", "4", "5"]
 
 
 def test_policy_selection_uses_the_shared_interaction_target_and_rejects_unknown_policies():
